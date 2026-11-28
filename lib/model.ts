@@ -9,8 +9,11 @@
 //        momentum  = 1 + 0.6 x clamp(change_7d, -30, +40) / 100
 //        runway    = how long it has run with no token recorded (listed_at to as_of)
 //        breadth   = 1 + 0.035 x min(chains - 1, 6)
-//      implied_base = tvl x ratio x momentum x runway x breadth, with a low/high band from the
-//      family's interquartile mcap/TVL spread.
+//      implied_base = tvl x ratio x momentum x runway x breadth x parent discount, with a low/high
+//      band from the family's interquartile mcap/TVL spread.
+//   3. ablation()         keeps a record term only if it lowers the two-fold held-out error (backward
+//      elimination); a term switched off contributes a factor of 1. parentOf() flags a protocol whose
+//      name starts like one with a traded token; its base is multiplied by MODEL.parent_discount.
 //
 // The implied value is this entry's own claim of what a token would be worth if the record stayed as
 // it is. It is not a prediction that a token will launch, and not financial advice.
@@ -60,7 +63,9 @@ export function familyOf(category: string | null): Family {
 
 /** Constants of the model, all shown on the dashboard's Model panel. */
 export const MODEL = {
-  version: 'tlr-1',
+  version: 'tlr-2',
+  keep_rule: 'backward elimination on held-out error: drop the term whose removal lowers it most, repeat until none does',
+  parent_discount: 0.5, // a product of a protocol whose token already trades: value accrues to the parent token first
   shrink_k: 4,
   ratio_min: 0.02,
   ratio_max: 1.5, // caps a lone outlier (one priced Prediction Market trades at ~400x TVL)
@@ -182,8 +187,44 @@ export function launchWindow(age: number | null): string {
   return 'long-runway';
 }
 
+/** Words in a name, lower case; the first one is how a product names its parent ("Manta CeDeFi"). */
+const firstWord = (name: string): string => (name.split(/[\s-]+/)[0] ?? '').toLowerCase();
+
+/**
+ * The parent whose token already trades, for a protocol that records none: another protocol whose name
+ * starts with the same word (3+ letters) and whose record carries a ticker or a market cap. Several
+ * matches: the one with the largest market cap, then slug order. A name match only; it can be wrong.
+ */
+export function parentOf(p: Protocol, protocols: Protocol[]): Protocol | null {
+  const w = firstWord(p.name);
+  if (w.length < 3) return null;
+  let best: Protocol | null = null;
+  for (const q of protocols) {
+    if (q.slug === p.slug || (q.symbol === null && q.mcap_usd === null) || firstWord(q.name) !== w) continue;
+    const qm = q.mcap_usd ?? -1;
+    const bm = best === null ? -2 : best.mcap_usd ?? -1;
+    if (qm > bm || (qm === bm && best !== null && q.slug < best.slug)) best = q;
+  }
+  return best;
+}
+
+export type Term = 'category' | 'momentum' | 'runway' | 'breadth';
+export const TERMS: Term[] = ['category', 'momentum', 'runway', 'breadth'];
+
+/** TVL x ratio x the terms switched on x a parent discount, rounded to whole dollars. */
+export function valueOf(p: Protocol, asOf: string, cal: Calibration, terms: Term[], pd: number): number {
+  const on = (t: Term): boolean => terms.includes(t);
+  const ratio = on('category') ? cal.category[p.category ?? 'Uncategorised']!.ratio : cal.global;
+  const mo = on('momentum') ? momentumFactor(p.change_7d) : 1;
+  const ru = on('runway') ? runwayFactor(ageDays(asOf, p.listed_at)) : 1;
+  const br = on('breadth') ? breadthFactor(p.chains.length) : 1;
+  return Math.max(1, Math.round(p.tvl_usd * ratio * mo * ru * br * pd));
+}
+
 export interface Score {
   ratio: number;
+  parent: string | null;
+  discount: number;
   ratio_source: string;
   momentum: number;
   runway: number;
@@ -245,39 +286,88 @@ const r3 = (x: number): number => Math.round(x * 1000) / 1000;
  * the rest, then each hidden protocol is predicted: model = scoreProtocol's base, naive = TVL x the
  * training fold's global median mcap/TVL. Error = median |log10(pred / mcap)|; rho = Spearman.
  */
-export function heldOut(protocols: Protocol[], asOf: string, k: number = MODEL.shrink_k): HeldOut {
+/** Held-out predictions for any set of terms: unrounded error, Spearman, fold sizes. */
+function heldOutRun(protocols: Protocol[], asOf: string, terms: Term[], k: number): { err: number; rho: number; n: number; fold_n: number[] } {
   const priced = protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0).map((p) => p.slug).sort();
   const fold = new Map(priced.map((s, i) => [s, i % 2]));
   const truth: number[] = [];
-  const model: number[] = [];
-  const naive: number[] = [];
+  const pred: number[] = [];
   const foldN = [0, 0];
   for (const f of [0, 1]) {
-    const train = protocols.map((p) => (fold.get(p.slug) === f ? { ...p, mcap_usd: null } : p));
-    const cal = calibrateRatios(train, k);
+    const cal = calibrateRatios(protocols.map((p) => (fold.get(p.slug) === f ? { ...p, mcap_usd: null } : p)), k);
     for (const p of protocols) {
       if (fold.get(p.slug) !== f) continue;
       foldN[f]!++;
       truth.push(p.mcap_usd!);
-      model.push(scoreProtocol(p, asOf, cal).base);
-      naive.push(Math.max(1, Math.round(p.tvl_usd * cal.global)));
+      pred.push(valueOf(p, asOf, cal, terms, 1));
     }
   }
-  const err = (pred: number[]): number => median(pred.map((x, i) => Math.abs(Math.log10(x / truth[i]!))));
-  return { folds: 2, n: truth.length, model_err: r3(err(model)), naive_err: r3(err(naive)), model_rho: r3(spearman(model, truth)), naive_rho: r3(spearman(naive, truth)), fold_n: foldN };
+  return { err: median(pred.map((x, i) => Math.abs(Math.log10(x / truth[i]!)))), rho: spearman(pred, truth), n: truth.length, fold_n: foldN };
+}
+
+export interface Ablation {
+  rows: { label: string; terms: string; err: number; rho: number }[];
+  kept: Term[];
+  verdict: { term: Term; kept: boolean; drop_err: number }[];
+}
+
+/**
+ * Which terms earn their place: the cumulative path naive -> +category -> +momentum -> +runway ->
+ * +breadth, each term dropped from the full model, then backward elimination (MODEL.keep_rule) picks
+ * the kept set. The weights themselves are not tuned here; a term is only kept or switched off.
+ */
+export function ablation(protocols: Protocol[], asOf: string, k: number = MODEL.shrink_k): Ablation {
+  const memo = new Map<string, { err: number; rho: number }>();
+  const run = (terms: Term[]): { err: number; rho: number } => {
+    const key = terms.join(' ');
+    if (!memo.has(key)) memo.set(key, heldOutRun(protocols, asOf, terms, k));
+    return memo.get(key)!;
+  };
+  const row = (label: string, terms: Term[]) => ({ label, terms: terms.join(' + ') || 'none', err: r3(run(terms).err), rho: r3(run(terms).rho) });
+  const rows = [row('naive: TVL x global ratio', [])];
+  for (let i = 1; i <= TERMS.length; i++) rows.push(row(`+ ${TERMS[i - 1]}`, TERMS.slice(0, i)));
+  for (const t of TERMS) rows.push(row(`all four minus ${t}`, TERMS.filter((x) => x !== t)));
+  let kept = [...TERMS];
+  for (;;) {
+    let best: Term[] | null = null;
+    for (const t of kept) {
+      const without = kept.filter((x) => x !== t);
+      if (run(without).err < (best === null ? run(kept).err : run(best).err)) best = without;
+    }
+    if (best === null) break;
+    kept = best;
+  }
+  rows.push(row('kept model', kept));
+  const verdict = TERMS.map((t) => ({ term: t, kept: kept.includes(t), drop_err: r3(run(TERMS.filter((x) => x !== t)).err) }));
+  return { rows, kept, verdict };
+}
+
+/**
+ * Two-fold held-out check of the model with its kept terms against the naive TVL x global ratio.
+ * Priced protocols sorted by slug go to fold A (even index) or B (odd); each fold's market caps are
+ * hidden and the calibration rebuilt from the other. Error = median |log10(pred / mcap)|.
+ */
+export function heldOut(protocols: Protocol[], asOf: string, terms: Term[], k: number = MODEL.shrink_k): HeldOut {
+  const m = heldOutRun(protocols, asOf, terms, k);
+  const n = heldOutRun(protocols, asOf, [], k);
+  return { folds: 2, n: m.n, model_err: r3(m.err), naive_err: r3(n.err), model_rho: r3(m.rho), naive_rho: r3(n.rho), fold_n: m.fold_n };
 }
 
 /** The implied value of one pre-token protocol and every factor behind it. */
-export function scoreProtocol(p: Protocol, asOf: string, cal: Calibration): Score {
-  const cat = cal.category[p.category ?? 'Uncategorised']!;
+export function scoreProtocol(p: Protocol, asOf: string, cal: Calibration, terms: Term[], parent: Protocol | null): Score {
   const fam = cal.family[familyOf(p.category)]!;
   const age = ageDays(asOf, p.listed_at);
-  const momentum = momentumFactor(p.change_7d);
-  const runway = runwayFactor(age);
-  const breadth = breadthFactor(p.chains.length);
-  const base = Math.max(1, Math.round(p.tvl_usd * cat.ratio * momentum * runway * breadth));
+  const on = (t: Term): boolean => terms.includes(t);
+  const discount = parent === null ? 1 : MODEL.parent_discount;
+  const base = valueOf(p, asOf, cal, terms, discount);
+  const cat = cal.category[p.category ?? 'Uncategorised']!;
+  const momentum = on('momentum') ? momentumFactor(p.change_7d) : 1;
+  const runway = on('runway') ? runwayFactor(age) : 1;
+  const breadth = on('breadth') ? breadthFactor(p.chains.length) : 1;
   return {
-    ratio: cat.ratio,
+    parent: parent === null ? null : parent.name,
+    discount,
+    ratio: on('category') ? cat.ratio : cal.global,
     ratio_source: cat.n > 0 ? `${cat.n} priced ${p.category} protocol${cat.n === 1 ? '' : 's'}, shrunk toward ${familyOf(p.category)} family` : `no priced ${p.category ?? 'uncategorised'} protocol: ${familyOf(p.category)} family ratio`,
     momentum,
     runway,

@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MODEL, calibrateRatios, familyOf, heldOut, recordsNoToken, scoreProtocol, setAsideReason } from './lib/model.ts';
+import { MODEL, ablation, calibrateRatios, familyOf, heldOut, parentOf, recordsNoToken, scoreProtocol, setAsideReason } from './lib/model.ts';
 import type { Protocol, Snapshot } from './lib/model.ts';
 import { GAS_USD, DEFAULT_GAS, PLANS, farmPlan } from './lib/farm.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
@@ -57,6 +57,8 @@ const out = flag('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 const snap = readSnapshot(inputFile);
 const watch = new Set(snap.watchlist);
 const cal = calibrateRatios(snap.protocols);
+// Which record terms the model keeps: each one has to lower the held-out error to stay in.
+const abl = ablation(snap.protocols, snap.as_of);
 
 // The board: every watchlist slug, plus every other protocol that records no token and is not a
 // wrapper, exchange wallet or versioned copy (the watchlist rule without its $50M floor).
@@ -70,7 +72,7 @@ const candidates = snap.protocols.filter((p) => {
 });
 
 const scored = candidates
-  .map((p) => ({ p, s: scoreProtocol(p, snap.as_of, cal) }))
+  .map((p) => ({ p, s: scoreProtocol(p, snap.as_of, cal, abl.kept, parentOf(p, snap.protocols)) }))
   .sort((a, b) => b.s.base - a.s.base || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
 
 // Peer position: where each protocol sits among the board's protocols of the same category.
@@ -102,7 +104,9 @@ const rows = scored.map(({ p, s }, i) => {
     listed_at: p.listed_at,
     watchlist: watch.has(p.slug),
     token_status: recordsNoToken(p) ? 'no token recorded' : 'token recorded',
-    factors: { ratio: s.ratio, ratio_source: s.ratio_source, momentum: s.momentum, runway: s.runway, breadth: s.breadth, age_days: s.age_days, window: s.window },
+    // Name match to a protocol whose token trades: the base value carries MODEL.parent_discount.
+    parent: s.parent,
+    factors: { discount: s.discount, ratio: s.ratio, ratio_source: s.ratio_source, momentum: s.momentum, runway: s.runway, breadth: s.breadth, age_days: s.age_days, window: s.window },
     drop_per_1k_usd: s.drop_per_1k,
     farm: { chain: f.chain, primary_chain: f.primary_chain, gas_per_tx_usd: f.gas_per_tx, weeks: f.weeks, tx_total: f.tx_total, gas_total_usd: f.gas_total, min_capital_usd: f.min_capital, cadence: f.cadence },
   };
@@ -159,14 +163,18 @@ const data = {
   model: MODEL,
   calibration: cal,
   // Out-of-sample check of the calibration: two folds by slug order, model vs TVL x global ratio.
-  held_out: heldOut(snap.protocols, snap.as_of),
+  held_out: heldOut(snap.protocols, snap.as_of, abl.kept),
+  ablation: abl,
   // The same check at other shrinkage strengths, shown for context (k stays at the value set before the check).
-  held_out_k: [0, 1, 2, 4, 8, 16].map((k) => ({ k, model_err: heldOut(snap.protocols, snap.as_of, k).model_err })),
+  held_out_k: [0, 1, 2, 4, 8, 16].map((k) => ({ k, model_err: heldOut(snap.protocols, snap.as_of, abl.kept, k).model_err })),
   gas_usd: GAS_USD,
   default_gas_usd: DEFAULT_GAS,
   plan_minimums: Object.fromEntries(Object.entries(PLANS).map(([k, v]) => [k, { min_usd: v.min_usd, tx_per_month: v.tx_per_month, cadence: v.cadence }])),
   rows,
   live,
+  // Token recorded but no positive market cap: not calibration data, but the page needs their names to
+  // re-run the parent-token match.
+  tickers: snap.protocols.filter((p) => !recordsNoToken(p) && !(p.mcap_usd !== null && p.mcap_usd > 0)).map((p) => ({ slug: p.slug, name: p.name, symbol: p.symbol, mcap_usd: p.mcap_usd })),
   set_aside: setAside.sort((a, b) => b.tvl_usd - a.tvl_usd),
 };
 

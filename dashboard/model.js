@@ -6,7 +6,9 @@
 (function () {
   'use strict';
   var M = {
-    version: 'tlr-1', shrink_k: 4, ratio_min: 0.02, ratio_max: 1.5,
+    version: 'tlr-2',
+    keep_rule: 'backward elimination on held-out error: drop the term whose removal lowers it most, repeat until none does',
+    parent_discount: 0.5, shrink_k: 4, ratio_min: 0.02, ratio_max: 1.5,
     momentum_weight: 0.6, momentum_floor: -30, momentum_cap: 40,
     runway_start: 0.7, runway_peak: 1.15, runway_peak_days: 365, runway_fade_after_days: 730,
     runway_fade_per_year: 0.1, runway_floor: 0.85, runway_unknown: 0.9,
@@ -72,17 +74,38 @@
   }
   function breadth(n) { return 1 + M.breadth_step * Math.min(Math.max(n - 1, 0), M.breadth_max_extra_chains); }
 
-  // impliedOf = scoreProtocol: TVL x ratio x momentum x runway x breadth, rounded to whole dollars.
-  function impliedOf(p, asOf, cal) {
-    var cat = cal.category[catOf(p)], fam = cal.family[familyOf(p.category)];
-    var age = ageDays(asOf, p.listed_at);
-    var base = Math.max(1, Math.round(p.tvl_usd * cat.ratio * momentum(p.change_7d) * runway(age) * breadth(p.chains.length)));
-    return { base: base, low: Math.max(1, Math.round(base * fam.low_k)), high: Math.max(1, Math.round(base * fam.high_k)), ratio: cat.ratio };
+  var TERMS = ['category', 'momentum', 'runway', 'breadth'];
+  // valueOf: TVL x ratio x the terms switched on x a parent discount, rounded to whole dollars.
+  function valueOf(p, asOf, cal, terms, pd) {
+    var on = function (t) { return terms.indexOf(t) >= 0; };
+    var ratio = on('category') ? cal.category[catOf(p)].ratio : cal.global;
+    var mo = on('momentum') ? momentum(p.change_7d) : 1;
+    var ru = on('runway') ? runway(ageDays(asOf, p.listed_at)) : 1;
+    var br = on('breadth') ? breadth(p.chains.length) : 1;
+    return Math.max(1, Math.round(p.tvl_usd * ratio * mo * ru * br * pd));
+  }
+  // impliedOf = scoreProtocol: valueOf with the kept terms and the parent discount, plus the band.
+  function impliedOf(p, asOf, cal, terms, parent) {
+    var fam = cal.family[familyOf(p.category)];
+    var base = valueOf(p, asOf, cal, terms, parent === null ? 1 : M.parent_discount);
+    return { base: base, low: Math.max(1, Math.round(base * fam.low_k)), high: Math.max(1, Math.round(base * fam.high_k)) };
+  }
+  // parentOf: same first name word (3+ letters) as a protocol whose record has a ticker or market cap.
+  function firstWord(n) { return (n.split(/[\s-]+/)[0] || '').toLowerCase(); }
+  function parentOf(p, tokened) {
+    var w = firstWord(p.name), best = null;
+    if (w.length < 3) return null;
+    tokened.forEach(function (q) {
+      if (q.slug === p.slug || (q.symbol === null && q.mcap_usd === null) || firstWord(q.name) !== w) return;
+      var qm = q.mcap_usd === null ? -1 : q.mcap_usd, bm = best === null ? -2 : (best.mcap_usd === null ? -1 : best.mcap_usd);
+      if (qm > bm || (qm === bm && best !== null && q.slug < best.slug)) best = q;
+    });
+    return best;
   }
 
   // The raw protocol records the page holds: board rows (no market cap) and the priced protocols.
   function rawProtocols(D) {
-    var pick = function (x, mcap) { return { slug: x.slug, category: x.category, chains: x.chains, tvl_usd: x.tvl_usd, change_7d: x.change_7d, listed_at: x.listed_at, mcap_usd: mcap }; };
+    var pick = function (x, mcap) { return { slug: x.slug, name: x.name, category: x.category, chains: x.chains, tvl_usd: x.tvl_usd, change_7d: x.change_7d, listed_at: x.listed_at, mcap_usd: mcap }; };
     return D.rows.map(function (r) { return pick(r, null); }).concat(D.live.map(function (l) { return pick(l, l.mcap_usd); }));
   }
 
@@ -107,10 +130,9 @@
 
   // heldOut: priced protocols sorted by slug split even/odd; hide one fold's market caps, calibrate on
   // the other, predict the hidden ones. Model = impliedOf base; naive = TVL x training global ratio.
-  function heldOut(D) {
-    var ps = rawProtocols(D);
+  function heldOutRun(ps, asOf, terms) {
     var priced = ps.filter(function (p) { return p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0; }).map(function (p) { return p.slug; }).sort();
-    var fold = {}, truth = [], model = [], naive = [], foldN = [0, 0];
+    var fold = {}, truth = [], pred = [], foldN = [0, 0];
     priced.forEach(function (s, i) { fold[s] = i % 2; });
     [0, 1].forEach(function (f) {
       var cal = calibrate(ps.map(function (p) { return fold[p.slug] === f ? Object.assign({}, p, { mcap_usd: null }) : p; }));
@@ -118,27 +140,57 @@
         if (fold[p.slug] !== f) return;
         foldN[f]++;
         truth.push(p.mcap_usd);
-        model.push(impliedOf(p, D.as_of, cal).base);
-        naive.push(Math.max(1, Math.round(p.tvl_usd * cal.global)));
+        pred.push(valueOf(p, asOf, cal, terms, 1));
       });
     });
-    var err = function (pred) { return median(pred.map(function (x, i) { return Math.abs(Math.log10(x / truth[i])); })); };
-    return { folds: 2, n: truth.length, model_err: r3(err(model)), naive_err: r3(err(naive)), model_rho: r3(spearman(model, truth)), naive_rho: r3(spearman(naive, truth)), fold_n: foldN };
+    return { err: median(pred.map(function (x, i) { return Math.abs(Math.log10(x / truth[i])); })), rho: spearman(pred, truth), n: truth.length, fold_n: foldN };
   }
 
-  /** Recompute every row; a row matches when base, low and high equal board.json exactly. */
+  // ablation: cumulative path, each term dropped from all four, then backward elimination.
+  function ablation(ps, asOf) {
+    var memo = {};
+    var run = function (terms) { var key = terms.join(' '); if (!(key in memo)) memo[key] = heldOutRun(ps, asOf, terms); return memo[key]; };
+    var row = function (label, terms) { return { label: label, terms: terms.join(' + ') || 'none', err: r3(run(terms).err), rho: r3(run(terms).rho) }; };
+    var without = function (xs, t) { return xs.filter(function (x) { return x !== t; }); };
+    var rows = [row('naive: TVL x global ratio', [])], i;
+    for (i = 1; i <= TERMS.length; i++) rows.push(row('+ ' + TERMS[i - 1], TERMS.slice(0, i)));
+    TERMS.forEach(function (t) { rows.push(row('all four minus ' + t, without(TERMS, t))); });
+    var kept = TERMS.slice();
+    for (;;) {
+      var best = null;
+      kept.forEach(function (t) {
+        var w = without(kept, t);
+        if (run(w).err < (best === null ? run(kept).err : run(best).err)) best = w;
+      });
+      if (best === null) break;
+      kept = best;
+    }
+    rows.push(row('kept model', kept));
+    var verdict = TERMS.map(function (t) { return { term: t, kept: kept.indexOf(t) >= 0, drop_err: r3(run(without(TERMS, t)).err) }; });
+    return { rows: rows, kept: kept, verdict: verdict };
+  }
+
+  function heldOut(ps, asOf, terms) {
+    var m = heldOutRun(ps, asOf, terms), n = heldOutRun(ps, asOf, []);
+    return { folds: 2, n: m.n, model_err: r3(m.err), naive_err: r3(n.err), model_rho: r3(m.rho), naive_rho: r3(n.rho), fold_n: m.fold_n };
+  }
+
+  /** Recompute ablation, term choice, parent matches and every row; equal means equal to the dollar. */
   function verify(D) {
     var ps = rawProtocols(D), cal = calibrate(ps), bad = [], bySlug = {};
+    var abl = ablation(ps, D.as_of), tokened = D.live.concat(D.tickers);
     D.rows.forEach(function (r) {
-      var v = impliedOf(r, D.as_of, cal);
+      var par = parentOf(r, tokened);
+      var v = impliedOf(r, D.as_of, cal, abl.kept, par);
+      v.parent = par === null ? null : par.name;
       bySlug[r.slug] = v;
-      if (v.base !== r.implied_value_usd || v.low !== r.implied_low_usd || v.high !== r.implied_high_usd) bad.push(r.slug);
+      if (v.base !== r.implied_value_usd || v.low !== r.implied_low_usd || v.high !== r.implied_high_usd || v.parent !== r.parent) bad.push(r.slug);
     });
     var consts = Object.keys(M).every(function (k) { return M[k] === D.model[k]; });
-    var ho = heldOut(D);
-    var hoSame = JSON.stringify(ho) === JSON.stringify(D.held_out);
-    return { n: D.rows.length, ok: D.rows.length - bad.length, bad: bad, consts: consts, bySlug: bySlug, cal: cal, held_out: ho, held_out_same: hoSame };
+    var ho = heldOut(ps, D.as_of, abl.kept);
+    var hoSame = JSON.stringify(ho) === JSON.stringify(D.held_out) && JSON.stringify(abl) === JSON.stringify(D.ablation);
+    return { n: D.rows.length, ok: D.rows.length - bad.length, bad: bad, consts: consts, bySlug: bySlug, cal: cal, held_out: ho, ablation: abl, held_out_same: hoSame };
   }
 
-  window.RadarModel = { M: M, familyOf: familyOf, calibrate: calibrate, impliedOf: impliedOf, rawProtocols: rawProtocols, heldOut: heldOut, verify: verify };
+  window.RadarModel = { M: M, familyOf: familyOf, calibrate: calibrate, impliedOf: impliedOf, parentOf: parentOf, rawProtocols: rawProtocols, heldOut: heldOut, ablation: ablation, verify: verify };
 })();

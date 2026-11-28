@@ -158,6 +158,11 @@
       '<span class="fill" style="width:' + w(r.implied_value_usd) + '%"></span></span>' +
       '<span class="vcell">' + usd(r.implied_value_usd) + '</span> <span class="note">' + usd(r.implied_low_usd) + ' to ' + usd(r.implied_high_usd) + '</span>';
   }
+  // Watchlist or OFF-LIST (the watchlist is a floor, not a ceiling), plus the parent-token flag.
+  function listBadges(r) {
+    return (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '<span class="badge b-off" title="Not on the watchlist: records no token and passes the same wrapper rules, without the TVL floor">off-list</span>') +
+      (r.parent ? '<span class="badge b-par" title="Name matches ' + esc(r.parent) + ', whose token trades: base value x ' + D.model.parent_discount + '">parent token trades</span>' : '');
+  }
   function renderBoard() {
     var rows = visibleRows();
     var max = D.rows[0].implied_high_usd;
@@ -169,7 +174,7 @@
       var ch = r.change_7d;
       return '<tr data-slug="' + esc(r.slug) + '"' + (r.slug === S.p ? ' class="sel"' : '') + '>' +
         '<td class="num rank">' + r.rank + '</td>' +
-        '<td class="nm"><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') +
+        '<td class="nm"><span class="pname">' + esc(r.name) + '</span>' + listBadges(r) +
         '<span class="badge b-' + r.factors.window + '">' + r.factors.window + '</span></td>' +
         '<td>' + esc(r.category || 'Uncategorised') + '</td>' +
         '<td class="chains" title="' + esc(r.chains.join(', ')) + '">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
@@ -180,7 +185,10 @@
         '<td class="num">' + usd(r.drop_per_1k_usd) + '</td>' +
         '<td>' + esc(r.farm.chain) + ' <span class="note">min ' + usd(r.farm.min_capital_usd) + '</span></td></tr>';
     }).join('');
-    $('view').innerHTML = '<table id="board"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>' +
+    var off = D.rows.filter(function (r) { return !r.watchlist; }).length, par = D.rows.filter(function (r) { return r.parent; }).length;
+    $('view').innerHTML = '<p class="note lead">The ' + D.watchlist_size + ' watchlist slugs are a floor, not a ceiling: the ' + off + ' <span class="badge b-off">off-list</span> rows record no token and pass the same wrapper rules, only without the ' + usd(D.floor_usd) + ' TVL floor. ' +
+      par + ' rows marked <span class="badge b-par">parent token trades</span> share a first name word with a protocol whose token already trades; their base value is multiplied by ' + D.model.parent_discount + ' (value tends to accrue to the parent token).</p>' +
+      '<table id="board"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>' +
       (rows.length ? '' : '<p class="note">No protocol matches these filters.</p>');
     Array.prototype.forEach.call($('view').querySelectorAll('th'), function (th) {
       th.onclick = function () {
@@ -200,12 +208,14 @@
   function renderDetail(r) {
     var el = $('view');
     var f = r.factors, fm = r.farm;
+    var kept = function (t, why) { return D.ablation.kept.indexOf(t) >= 0 ? why : 'not kept: switched off by the held-out ablation, so 1 (' + why + ')'; };
     var fac = [
       ['TVL', usd(r.tvl_usd), 'DefiLlama record', 1],
       ['x mcap/TVL ratio', f.ratio.toFixed(3), f.ratio_source, f.ratio / 2],
-      ['x momentum', f.momentum.toFixed(3), '7d TVL change ' + pct(r.change_7d) + ', clamped ' + D.model.momentum_floor + '% to +' + D.model.momentum_cap + '%', f.momentum / 1.3],
-      ['x runway', f.runway.toFixed(3), (f.age_days == null ? 'no listing day: neutral ' : f.age_days + ' days tracked with no token recorded') + ' (' + f.window + ')', f.runway / 1.2],
-      ['x breadth', f.breadth.toFixed(3), r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), f.breadth / 1.25],
+      ['x momentum', f.momentum.toFixed(3), kept('momentum', '7d TVL change ' + pct(r.change_7d)), f.momentum / 1.3],
+      ['x runway', f.runway.toFixed(3), kept('runway', (f.age_days == null ? 'no listing day: neutral ' : f.age_days + ' days tracked with no token recorded') + ' (' + f.window + ')'), f.runway / 1.2],
+      ['x breadth', f.breadth.toFixed(3), kept('breadth', r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's')), f.breadth / 1.25],
+      ['x parent', f.discount.toFixed(3), r.parent ? 'name matches ' + r.parent + ', whose token trades: discount ' + D.model.parent_discount : 'no protocol with a traded token shares its first name word', f.discount],
       ['= base value', usd(r.implied_value_usd), 'rank ' + r.rank + ' of ' + D.rows.length + '; #' + r.peer.rank + ' of ' + r.peer.of + ' ' + (r.category || 'uncategorised') + ' on the board',r.implied_value_usd / D.rows[0].implied_value_usd]
     ];
     var pv = V.bySlug[r.slug];
@@ -213,7 +223,7 @@
     var check = '<p class="recheck ' + (same ? 'ok' : 'bad') + '">page recompute ' + (same ? '✓' : '✗') + ' model.js impliedOf() from the raw record: $' + pv.base + ' (low $' + pv.low + ', high $' + pv.high + ') ' + (same ? '= board.json' : '≠ board.json $' + r.implied_value_usd) + '</p>';
     var raw = JSON.stringify({ slug: r.slug, name: r.name, category: r.category, chains: r.chains, tvl_usd: r.tvl_usd, change_7d: r.change_7d, listed_at: r.listed_at, token: r.token_status }, null, 1);
     el.innerHTML = '<div class="dpage"><div class="dhead"><button class="close" id="d-close">&larr; Back to board</button>' +
-      '<h2>' + esc(r.name) + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') + '<span class="badge b-' + f.window + '">' + f.window + '</span></h2>' +
+      '<h2>' + esc(r.name) + listBadges(r) + '<span class="badge b-' + f.window + '">' + f.window + '</span></h2>' +
       '<p class="meta">Rank ' + r.rank + ' of ' + D.rows.length + ' · <span class="badge b-fam">' + esc(r.category || 'Uncategorised') + '</span> · ' + esc(r.chains.join(', ')) + ' · DefiLlama records no token</p></div>' +
       '<div class="dcol"><div class="range"><div><span>Low</span><b>' + usd(r.implied_low_usd) + '</b></div><div class="base"><span>Base implied value</span><b>' + usd(r.implied_value_usd) + '</b></div><div><span>High</span><b>' + usd(r.implied_high_usd) + '</b></div></div>' +
       '<h3>Why this value</h3><table class="factors">' + fac.map(function (x) {
@@ -232,6 +242,21 @@
   function selected() { return S.p ? D.rows.filter(function (x) { return x.slug === S.p; })[0] : null; }
 
   // ---- model, live, set aside ------------------------------------------------------------------
+  // Per-term ablation: each record term has to lower the held-out error to stay in the model.
+  function ablationTable() {
+    var A = D.ablation, full = A.rows[4].err;
+    var verdict = function (t) { return A.verdict.filter(function (v) { return v.term === t; })[0]; };
+    var rows = A.rows.map(function (x, i) {
+      var t = /^\+ (\w+)$/.exec(x.label) || /minus (\w+)$/.exec(x.label), v = t && verdict(t[1]);
+      var tag = i === A.rows.length - 1 ? '<span class="badge b-prime">used</span>' : v && i > 4 ? (v.kept ? '<span class="badge b-prime">kept</span>' : '<span class="badge b-off">not kept</span>') : '';
+      return '<tr' + (i === 5 || i === A.rows.length - 1 ? ' class="sep"' : '') + '><td>' + esc(x.label) + tag + '</td><td class="num">' + x.err.toFixed(3) + '</td><td class="num">' + x.rho.toFixed(3) + '</td></tr>';
+    }).join('');
+    return '<h3>Ablation: which terms earn their place</h3><table class="abl"><thead><tr><th>Held-out predictor</th><th class="num">Error</th><th class="num">Spearman</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="note">Rule (' + esc(D.model.keep_rule) + '). With all four terms the error is ' + full.toFixed(3) + '; ' + A.verdict.map(function (v) {
+        return 'without ' + v.term + ' ' + v.drop_err.toFixed(3) + ' (' + (v.kept ? 'kept' : 'not kept') + ')';
+      }).join(', ') + '. Kept model ' + A.rows[A.rows.length - 1].err.toFixed(3) + ' vs naive ' + A.rows[0].err.toFixed(3) + '. A term switched off stays in the code with its factor fixed at 1. The terms were chosen on these same folds, so the kept model\'s error is optimistic; the weights were not tuned.</p>' +
+      '<p class="recheck ' + (V.held_out_same ? 'ok' : 'bad') + '">page recompute ' + (V.held_out_same ? '✓' : '✗') + ' model.js ablation(): kept ' + V.ablation.kept.join(' + ') + (V.held_out_same ? ' = program output' : ' ≠ program output') + '</p>';
+  }
   function heldOutCard() {
     var H = D.held_out, P = V.held_out;
     var row = function (name, e, rho) { return '<tr><td>' + name + '</td><td class="num">' + e.toFixed(3) + '</td><td class="num">' + rho.toFixed(3) + '</td></tr>'; };
@@ -241,11 +266,18 @@
       row('Model', H.model_err, H.model_rho) + row('Naive', H.naive_err, H.naive_rho) + '</tbody></table>' +
       '<p class="note">Error = median |log10(pred / mcap)| over the ' + H.n + ' hidden market caps. Spearman = rank correlation of prediction and market cap.</p>' +
       '<p class="note">Lower error is better: ' + H.model_err.toFixed(3) + ' means a typical prediction is off by a factor of ' + Math.pow(10, H.model_err).toFixed(1) + ' (naive ' + Math.pow(10, H.naive_err).toFixed(1) + '). ' + (H.model_err < H.naive_err ? 'The model beats the baseline, by a modest margin' : 'The model does NOT beat the baseline on this snapshot') + '; market caps stay noisy at this scale.</p>' +
+      ablationTable() +
       '<p class="note">Same check at other shrinkage strengths (k=' + D.model.shrink_k + ' was set before this check and is kept):</p><div class="chips">' + ks + '</div>' +
       '<p class="recheck ' + (V.held_out_same ? 'ok' : 'bad') + '">page recompute ' + (V.held_out_same ? '✓' : '✗') + ' model.js heldOut(): model ' + P.model_err.toFixed(3) + ' vs naive ' + P.naive_err.toFixed(3) + (V.held_out_same ? ' = program output' : ' ≠ program output') + '</p></div>';
   }
   function renderModel() {
     var M = D.model, C = D.calibration;
+    var on = function (t) { return D.ablation.kept.indexOf(t) >= 0; };
+    var TERMS_TXT = [
+      ['momentum', '(1 + ' + M.momentum_weight + ' x clamp(change_7d, ' + M.momentum_floor + ', ' + M.momentum_cap + ')/100)'],
+      ['runway', 'runway(age)'],
+      ['breadth', '(1 + ' + M.breadth_step + ' x min(chains-1, ' + M.breadth_max_extra_chains + '))']
+    ];
     var fams = Object.keys(C.family).map(function (k) {
       var x = C.family[k];
       return '<tr><td>' + k + '</td><td class="num">' + x.n + '</td><td class="num">' + x.ratio.toFixed(3) + '</td><td class="num">x' + x.low_k.toFixed(2) + ' / x' + x.high_k.toFixed(2) + '</td></tr>';
@@ -256,7 +288,8 @@
     }).join('');
     var gas = Object.keys(D.gas_usd).sort(function (a, b) { return D.gas_usd[a] - D.gas_usd[b]; }).map(function (k) { return '<span class="chip">' + esc(k) + ' <b>' + usd(D.gas_usd[k]) + '</b></span>'; }).join('');
     $('view').innerHTML = '<div class="cards">' +
-      '<div class="card"><h2>Implied value (scoreProtocol)</h2><div class="formula">base = TVL x ratio[category]<br>&nbsp; x (1 + ' + M.momentum_weight + ' x clamp(change_7d, ' + M.momentum_floor + ', ' + M.momentum_cap + ')/100)<br>&nbsp; x runway(age) x (1 + ' + M.breadth_step + ' x min(chains-1, ' + M.breadth_max_extra_chains + '))<br>low/high = base x family quartile spread</div>' +
+      '<div class="card"><h2>Implied value (scoreProtocol)</h2><div class="formula">base = TVL x ' + (on('category') ? 'ratio[category]' : 'global ratio') + TERMS_TXT.filter(function (t) { return on(t[0]); }).map(function (t) { return '<br>&nbsp; x ' + t[1]; }).join('') + '<br>&nbsp; x ' + M.parent_discount + ' if a parent token trades<br>low/high = base x family quartile spread</div>' +
+      '<p class="note">Kept terms: ' + D.ablation.kept.join(' + ') + '. Tested and switched off by the ablation (factor fixed at 1): ' + (TERMS_TXT.filter(function (t) { return !on(t[0]); }).map(function (t) { return t[0] + ' ' + t[1]; }).join('; ') || 'none') + '.</p>' +
       '<p class="note">runway: ' + M.runway_start + ' at listing rising to ' + M.runway_peak + ' at ' + M.runway_peak_days + ' days; after ' + M.runway_fade_after_days + ' days it fades ' + M.runway_fade_per_year + ' a year to ' + M.runway_floor + '. No listing day: ' + M.runway_unknown + '. Every row is scored by the same function; no protocol name is special-cased.</p>' +
       '<p class="note">$ / $1k: base value x ' + M.user_share + ' (an assumed user allocation) / TVL x 1,000: what a pro-rata depositor would hold per $1,000 at the base value.</p></div>' +
       '<div class="card"><h2>Calibration (calibrateRatios)</h2><p class="note">Median mcap/TVL of the ' + C.global_n + ' protocols in this snapshot that trade a token (global ' + C.global.toFixed(3) + '), pooled in log space: category toward family (k=' + M.shrink_k + '), family toward global, clamped ' + M.ratio_min + ' to ' + M.ratio_max + '.</p>' +
