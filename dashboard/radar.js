@@ -88,6 +88,12 @@
       [D.calibration.global_n, 'priced protocols calibrate'], [usd(total), 'sum of base values'],
       [V.ok + '/' + V.n + (V.ok === V.n && V.consts ? ' ✓' : ' ✗'), 'recomputed = board.json']
     ].map(function (s) { return '<div class="stat"><b>' + s[0] + '</b><span>' + s[1] + '</span></div>'; }).join('');
+    var H = D.held_out, ok = function (b) { return b ? '<i class="ok">✓</i>' : '<i class="bad">✗</i>'; };
+    $('integrity').innerHTML =
+      '<b>held-out error</b> model <b>' + H.model_err.toFixed(3) + '</b> vs naive <b>' + H.naive_err.toFixed(3) + '</b> ' + ok(H.model_err < H.naive_err) +
+      ' <span>(median |log10 pred/mcap|, ' + H.n + ' priced, 2 folds; Spearman ' + H.model_rho.toFixed(2) + ' vs ' + H.naive_rho.toFixed(2) + ')</span> · ' +
+      '<b>' + V.ok + '/' + V.n + '</b> recomputed in page ' + ok(V.ok === V.n && V.consts) + ' · held-out recomputed in page ' + ok(V.held_out_same) + ' · ' +
+      '<b>' + wl + '/' + D.watchlist_size + '</b> watchlist ' + ok(wl === D.watchlist_size);
     $('src').textContent = 'Source: ' + D.source + '. Gas figures are planning estimates per transaction, not quotes.';
     Array.prototype.forEach.call($('tabs').children, function (b) {
       b.setAttribute('aria-current', String(b.getAttribute('data-view') === S.view));
@@ -205,6 +211,17 @@
   }
 
   // ---- model, live, set aside ------------------------------------------------------------------
+  function heldOutCard() {
+    var H = D.held_out, P = V.held_out;
+    var row = function (name, e, rho) { return '<tr><td>' + name + '</td><td class="num">' + e.toFixed(3) + '</td><td class="num">' + rho.toFixed(3) + '</td></tr>'; };
+    var ks = D.held_out_k.map(function (x) { return '<span class="chip' + (x.k === D.model.shrink_k ? ' on' : '') + '">k=' + x.k + ' <b>' + x.model_err.toFixed(3) + '</b></span>'; }).join('');
+    return '<div class="card"><h2>Held-out validation (heldOut)</h2><p class="note">The ' + H.n + ' priced protocols, sorted by slug, split even/odd into two folds (' + H.fold_n.join(' + ') + '). Each fold\'s market caps are hidden, the calibration is rebuilt from the other fold, and the hidden ones are predicted with the full model. Naive baseline: TVL x the training fold\'s global median mcap/TVL.</p>' +
+      '<table><thead><tr><th></th><th class="num">Median |log10(pred/mcap)|</th><th class="num">Spearman</th></tr></thead><tbody>' +
+      row('Model (category ratio x factors)', H.model_err, H.model_rho) + row('Naive (TVL x global ratio)', H.naive_err, H.naive_rho) + '</tbody></table>' +
+      '<p class="note">Lower error is better: ' + H.model_err.toFixed(3) + ' means a typical prediction is off by a factor of ' + Math.pow(10, H.model_err).toFixed(1) + ' (naive ' + Math.pow(10, H.naive_err).toFixed(1) + '). ' + (H.model_err < H.naive_err ? 'The model beats the baseline, by a modest margin' : 'The model does NOT beat the baseline on this snapshot') + '; market caps stay noisy at this scale.</p>' +
+      '<p class="note">Same check at other shrinkage strengths (k=' + D.model.shrink_k + ' was set before this check and is kept):</p><div class="chips">' + ks + '</div>' +
+      '<p class="recheck ' + (V.held_out_same ? 'ok' : 'bad') + '">page recompute ' + (V.held_out_same ? '✓' : '✗') + ' model.js heldOut(): model ' + P.model_err.toFixed(3) + ' vs naive ' + P.naive_err.toFixed(3) + (V.held_out_same ? ' = program output' : ' ≠ program output') + '</p></div>';
+  }
   function renderModel() {
     var M = D.model, C = D.calibration;
     var fams = Object.keys(C.family).map(function (k) {
@@ -222,6 +239,7 @@
       '<p class="note">$ / $1k: base value x ' + M.user_share + ' (an assumed user allocation) / TVL x 1,000: what a pro-rata depositor would hold per $1,000 at the base value.</p></div>' +
       '<div class="card"><h2>Calibration (calibrateRatios)</h2><p class="note">Median mcap/TVL of the ' + C.global_n + ' protocols in this snapshot that trade a token (global ' + C.global.toFixed(3) + '), pooled in log space: category toward family (k=' + M.shrink_k + '), family toward global, clamped ' + M.ratio_min + ' to ' + M.ratio_max + '.</p>' +
       '<table><thead><tr><th>Family</th><th class="num">Priced</th><th class="num">Ratio</th><th class="num">Low / high</th></tr></thead><tbody>' + fams + '</tbody></table></div>' +
+      heldOutCard() +
       '<div class="card"><h2>Category ratios on the board</h2><table><thead><tr><th>Category</th><th class="num">Priced</th><th class="num">Raw median</th><th class="num">Used</th></tr></thead><tbody>' + cats + '</tbody></table></div>' +
       '<div class="card"><h2>Farm plan costs (farmPlan)</h2><p class="note">Farm chain = cheapest of the first three listed chains. Transactions = 3 setup + monthly cadence x weeks. Min capital keeps gas under 5% of the position. Weeks: early 12, prime 8, long-runway 6.</p><div class="chips">' + gas + '</div></div>' +
       '</div>';

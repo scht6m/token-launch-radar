@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MODEL, calibrateRatios, familyOf, recordsNoToken, scoreProtocol, setAsideReason } from './lib/model.ts';
+import { MODEL, calibrateRatios, familyOf, heldOut, recordsNoToken, scoreProtocol, setAsideReason } from './lib/model.ts';
 import type { Protocol, Snapshot } from './lib/model.ts';
 import { GAS_USD, DEFAULT_GAS, PLANS, farmPlan } from './lib/farm.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
@@ -142,6 +142,10 @@ const data = {
   watchlist_size: snap.watchlist.length,
   model: MODEL,
   calibration: cal,
+  // Out-of-sample check of the calibration: two folds by slug order, model vs TVL x global ratio.
+  held_out: heldOut(snap.protocols, snap.as_of),
+  // The same check at other shrinkage strengths, shown for context (k stays at the value set before the check).
+  held_out_k: [0, 1, 2, 4, 8, 16].map((k) => ({ k, model_err: heldOut(snap.protocols, snap.as_of, k).model_err })),
   gas_usd: GAS_USD,
   default_gas_usd: DEFAULT_GAS,
   plan_minimums: Object.fromEntries(Object.entries(PLANS).map(([k, v]) => [k, { min_usd: v.min_usd, tx_per_month: v.tx_per_month, cadence: v.cadence }])),

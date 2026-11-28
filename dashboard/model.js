@@ -86,6 +86,46 @@
     return D.rows.map(function (r) { return pick(r, null); }).concat(D.live.map(function (l) { return pick(l, l.mcap_usd); }));
   }
 
+  function ranks(xs) {
+    var idx = xs.map(function (_, i) { return i; }).sort(function (a, b) { return xs[a] - xs[b] || a - b; }), r = [];
+    for (var i = 0; i < idx.length;) {
+      var j = i;
+      while (j + 1 < idx.length && xs[idx[j + 1]] === xs[idx[i]]) j++;
+      for (var t = i; t <= j; t++) r[idx[t]] = (i + j) / 2 + 1;
+      i = j + 1;
+    }
+    return r;
+  }
+  function spearman(xs, ys) {
+    var a = ranks(xs), b = ranks(ys), n = a.length, ma = 0, mb = 0, num = 0, da = 0, db = 0, i;
+    for (i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
+    ma /= n; mb /= n;
+    for (i = 0; i < n; i++) { num += (a[i] - ma) * (b[i] - mb); da += Math.pow(a[i] - ma, 2); db += Math.pow(b[i] - mb, 2); }
+    return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
+  }
+  function r3(x) { return Math.round(x * 1000) / 1000; }
+
+  // heldOut: priced protocols sorted by slug split even/odd; hide one fold's market caps, calibrate on
+  // the other, predict the hidden ones. Model = impliedOf base; naive = TVL x training global ratio.
+  function heldOut(D) {
+    var ps = rawProtocols(D);
+    var priced = ps.filter(function (p) { return p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0; }).map(function (p) { return p.slug; }).sort();
+    var fold = {}, truth = [], model = [], naive = [], foldN = [0, 0];
+    priced.forEach(function (s, i) { fold[s] = i % 2; });
+    [0, 1].forEach(function (f) {
+      var cal = calibrate(ps.map(function (p) { return fold[p.slug] === f ? Object.assign({}, p, { mcap_usd: null }) : p; }));
+      ps.forEach(function (p) {
+        if (fold[p.slug] !== f) return;
+        foldN[f]++;
+        truth.push(p.mcap_usd);
+        model.push(impliedOf(p, D.as_of, cal).base);
+        naive.push(Math.max(1, Math.round(p.tvl_usd * cal.global)));
+      });
+    });
+    var err = function (pred) { return median(pred.map(function (x, i) { return Math.abs(Math.log10(x / truth[i])); })); };
+    return { folds: 2, n: truth.length, model_err: r3(err(model)), naive_err: r3(err(naive)), model_rho: r3(spearman(model, truth)), naive_rho: r3(spearman(naive, truth)), fold_n: foldN };
+  }
+
   /** Recompute every row; a row matches when base, low and high equal board.json exactly. */
   function verify(D) {
     var ps = rawProtocols(D), cal = calibrate(ps), bad = [], bySlug = {};
@@ -95,8 +135,10 @@
       if (v.base !== r.implied_value_usd || v.low !== r.implied_low_usd || v.high !== r.implied_high_usd) bad.push(r.slug);
     });
     var consts = Object.keys(M).every(function (k) { return M[k] === D.model[k]; });
-    return { n: D.rows.length, ok: D.rows.length - bad.length, bad: bad, consts: consts, bySlug: bySlug, cal: cal };
+    var ho = heldOut(D);
+    var hoSame = JSON.stringify(ho) === JSON.stringify(D.held_out);
+    return { n: D.rows.length, ok: D.rows.length - bad.length, bad: bad, consts: consts, bySlug: bySlug, cal: cal, held_out: ho, held_out_same: hoSame };
   }
 
-  window.RadarModel = { M: M, familyOf: familyOf, calibrate: calibrate, impliedOf: impliedOf, rawProtocols: rawProtocols, verify: verify };
+  window.RadarModel = { M: M, familyOf: familyOf, calibrate: calibrate, impliedOf: impliedOf, rawProtocols: rawProtocols, heldOut: heldOut, verify: verify };
 })();

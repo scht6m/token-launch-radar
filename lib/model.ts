@@ -122,12 +122,11 @@ export interface Calibration {
 }
 
 /** Learn mcap/TVL per category from the protocols that trade a token, pooled in log space. */
-export function calibrateRatios(protocols: Protocol[]): Calibration {
+export function calibrateRatios(protocols: Protocol[], k: number = MODEL.shrink_k): Calibration {
   const priced = protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const logs = (ps: Protocol[]): number[] => ps.map((p) => Math.log(p.mcap_usd! / p.tvl_usd));
   const allLogs = logs(priced);
   const gLog = median(allLogs);
-  const k = MODEL.shrink_k;
   const family: Calibration['family'] = {};
   for (const f of ['lending', 'vault', 'trading', 'rwa', 'restake', 'infra'] as Family[]) {
     const ls = logs(priced.filter((p) => familyOf(p.category) === f));
@@ -195,6 +194,77 @@ export interface Score {
   base: number;
   high: number;
   drop_per_1k: number;
+}
+
+/** Ranks 1..n of xs, ties sharing their average rank. */
+function ranks(xs: number[]): number[] {
+  const idx = xs.map((_, i) => i).sort((a, b) => xs[a]! - xs[b]! || a - b);
+  const r = new Array<number>(xs.length);
+  for (let i = 0; i < idx.length; ) {
+    let j = i;
+    while (j + 1 < idx.length && xs[idx[j + 1]!] === xs[idx[i]!]) j++;
+    for (let t = i; t <= j; t++) r[idx[t]!] = (i + j) / 2 + 1;
+    i = j + 1;
+  }
+  return r;
+}
+
+/** Spearman rank correlation: Pearson on the ranks. */
+export function spearman(xs: number[], ys: number[]): number {
+  const a = ranks(xs);
+  const b = ranks(ys);
+  const n = a.length;
+  const ma = a.reduce((s, x) => s + x, 0) / n;
+  const mb = b.reduce((s, x) => s + x, 0) / n;
+  let num = 0;
+  let da = 0;
+  let db = 0;
+  for (let i = 0; i < n; i++) {
+    num += (a[i]! - ma) * (b[i]! - mb);
+    da += (a[i]! - ma) ** 2;
+    db += (b[i]! - mb) ** 2;
+  }
+  return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
+}
+
+export interface HeldOut {
+  folds: number;
+  n: number;
+  model_err: number;
+  naive_err: number;
+  model_rho: number;
+  naive_rho: number;
+  fold_n: number[];
+}
+
+const r3 = (x: number): number => Math.round(x * 1000) / 1000;
+
+/**
+ * Two-fold held-out check on the priced protocols. Priced protocols sorted by slug go to fold A (even
+ * index) or B (odd). Each fold's market caps are hidden (set to null) and the model is calibrated on
+ * the rest, then each hidden protocol is predicted: model = scoreProtocol's base, naive = TVL x the
+ * training fold's global median mcap/TVL. Error = median |log10(pred / mcap)|; rho = Spearman.
+ */
+export function heldOut(protocols: Protocol[], asOf: string, k: number = MODEL.shrink_k): HeldOut {
+  const priced = protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0).map((p) => p.slug).sort();
+  const fold = new Map(priced.map((s, i) => [s, i % 2]));
+  const truth: number[] = [];
+  const model: number[] = [];
+  const naive: number[] = [];
+  const foldN = [0, 0];
+  for (const f of [0, 1]) {
+    const train = protocols.map((p) => (fold.get(p.slug) === f ? { ...p, mcap_usd: null } : p));
+    const cal = calibrateRatios(train, k);
+    for (const p of protocols) {
+      if (fold.get(p.slug) !== f) continue;
+      foldN[f]!++;
+      truth.push(p.mcap_usd!);
+      model.push(scoreProtocol(p, asOf, cal).base);
+      naive.push(Math.max(1, Math.round(p.tvl_usd * cal.global)));
+    }
+  }
+  const err = (pred: number[]): number => median(pred.map((x, i) => Math.abs(Math.log10(x / truth[i]!))));
+  return { folds: 2, n: truth.length, model_err: r3(err(model)), naive_err: r3(err(naive)), model_rho: r3(spearman(model, truth)), naive_rho: r3(spearman(naive, truth)), fold_n: foldN };
 }
 
 /** The implied value of one pre-token protocol and every factor behind it. */
