@@ -6,7 +6,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var TVL_STEPS = [0, 5e6, 25e6, 50e6, 100e6, 250e6, 1e9];
   var COLS = [
-    ['rank', '#', 'num'], ['name', 'Protocol', ''], ['token', 'Token', ''], ['category', 'Category', ''], ['chains', 'Chains', ''],
+    ['rank', '#', 'num'], ['name', 'Protocol (every row: no token recorded)', ''], ['category', 'Category', ''], ['chains', 'Chains', ''],
     ['tvl_usd', 'TVL', 'num'], ['change_7d', '7d', 'num'], ['age', 'Age', 'num'],
     ['implied_value_usd', 'Implied value (low - base - high)', ''], ['drop_per_1k_usd', '$ / $1k', 'num'], ['farm', 'Farm on', '']
   ];
@@ -101,6 +101,13 @@
       ' <span>(median |log10 pred/mcap|, ' + H.n + ' priced, 2 folds; Spearman ' + H.model_rho.toFixed(2) + ' vs ' + H.naive_rho.toFixed(2) + ')</span> · ' +
       '<b>' + V.ok + '/' + V.n + '</b> recomputed in page ' + ok(V.ok === V.n && V.consts) + ' · held-out recomputed in page ' + ok(V.held_out_same) + ' · ' +
       '<b>' + wl + '/' + D.watchlist_size + '</b> watchlist ' + ok(wl === D.watchlist_size);
+    var A = D.accounting, sum = A.reduce(function (s, g) { return s + g.n; }, 0);
+    $('acct').innerHTML = '<div class="abar">' + A.map(function (g) {
+      return '<i class="g-' + g.key + '" style="flex:' + g.n + '" title="' + esc(g.label) + '"></i>';
+    }).join('') + '</div><div class="alegend"><b>' + sum + (sum === D.protocols_total ? ' = ' : ' ≠ ') + D.protocols_total + ' protocols</b>' + A.map(function (g) {
+      return '<span><i class="g-' + g.key + '"></i><b>' + g.n + '</b> ' + esc(g.label) + '</span>';
+    }).join('') + '</div>';
+    $('acct').hidden = S.view !== 'board' || !!S.p;
     $('src').textContent = 'Source: ' + D.source + '. Gas figures are planning estimates per transaction, not quotes.';
     Array.prototype.forEach.call($('tabs').children, function (b) {
       b.setAttribute('aria-current', String(b.getAttribute('data-view') === S.view));
@@ -151,10 +158,6 @@
       '<span class="fill" style="width:' + w(r.implied_value_usd) + '%"></span></span>' +
       '<span class="vcell">' + usd(r.implied_value_usd) + '</span> <span class="note">' + usd(r.implied_low_usd) + ' to ' + usd(r.implied_high_usd) + '</span>';
   }
-  // Every ranked row records no token (pre-token); priced protocols live on their own tab, never ranked.
-  function tokenBadge(r) {
-    return r.token_status === 'no token recorded' ? '<span class="badge b-none">none recorded</span>' : '<span class="badge b-live">live</span>';
-  }
   function renderBoard() {
     var rows = visibleRows();
     var max = D.rows[0].implied_high_usd;
@@ -168,7 +171,6 @@
         '<td class="num rank">' + r.rank + '</td>' +
         '<td class="nm"><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') +
         '<span class="badge b-' + r.factors.window + '">' + r.factors.window + '</span></td>' +
-        '<td>' + tokenBadge(r) + '</td>' +
         '<td>' + esc(r.category || 'Uncategorised') + '</td>' +
         '<td class="chains" title="' + esc(r.chains.join(', ')) + '">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
         '<td class="num">' + usd(r.tvl_usd) + '</td>' +
@@ -194,11 +196,9 @@
   }
 
   // ---- detail ----------------------------------------------------------------------------------
-  function renderDetail() {
-    var el = $('detail');
-    var r = S.p && D.rows.filter(function (x) { return x.slug === S.p; })[0];
-    if (!r) { el.hidden = true; return; }
-    el.hidden = false;
+  // A full-width page of its own (#p=<slug>), so the board is never covered by a drawer.
+  function renderDetail(r) {
+    var el = $('view');
     var f = r.factors, fm = r.farm;
     var fac = [
       ['TVL', usd(r.tvl_usd), 'DefiLlama record', 1],
@@ -212,23 +212,24 @@
     var same = pv.base === r.implied_value_usd && pv.low === r.implied_low_usd && pv.high === r.implied_high_usd;
     var check = '<p class="recheck ' + (same ? 'ok' : 'bad') + '">page recompute ' + (same ? '✓' : '✗') + ' model.js impliedOf() from the raw record: $' + pv.base + ' (low $' + pv.low + ', high $' + pv.high + ') ' + (same ? '= board.json' : '≠ board.json $' + r.implied_value_usd) + '</p>';
     var raw = JSON.stringify({ slug: r.slug, name: r.name, category: r.category, chains: r.chains, tvl_usd: r.tvl_usd, change_7d: r.change_7d, listed_at: r.listed_at, token: r.token_status }, null, 1);
-    el.innerHTML = '<button class="close" id="d-close" aria-label="Close">Close</button>' +
+    el.innerHTML = '<div class="dpage"><div class="dhead"><button class="close" id="d-close">&larr; Back to board</button>' +
       '<h2>' + esc(r.name) + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') + '<span class="badge b-' + f.window + '">' + f.window + '</span></h2>' +
-      '<p class="meta">Rank ' + r.rank + ' · <span class="badge b-fam">' + esc(r.category || 'Uncategorised') + '</span> · ' + esc(r.chains.join(', ')) + ' · DefiLlama records no token</p>' +
-      '<div class="range"><div><span>Low</span><b>' + usd(r.implied_low_usd) + '</b></div><div class="base"><span>Base implied value</span><b>' + usd(r.implied_value_usd) + '</b></div><div><span>High</span><b>' + usd(r.implied_high_usd) + '</b></div></div>' +
+      '<p class="meta">Rank ' + r.rank + ' of ' + D.rows.length + ' · <span class="badge b-fam">' + esc(r.category || 'Uncategorised') + '</span> · ' + esc(r.chains.join(', ')) + ' · DefiLlama records no token</p></div>' +
+      '<div class="dcol"><div class="range"><div><span>Low</span><b>' + usd(r.implied_low_usd) + '</b></div><div class="base"><span>Base implied value</span><b>' + usd(r.implied_value_usd) + '</b></div><div><span>High</span><b>' + usd(r.implied_high_usd) + '</b></div></div>' +
       '<h3>Why this value</h3><table class="factors">' + fac.map(function (x) {
         return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td><td><div class="fbar"><i style="width:' + Math.min(100, x[3] * 100) + '%"></i></div></td><td class="note">' + esc(x[2]) + '</td></tr>';
       }).join('') + '</table>' + check +
-      '<h3>Farm plan</h3><div class="chips">' +
+      '<h3>Record (snapshot ' + D.as_of + ')</h3><div class="raw">' + esc(raw) + '</div></div>' +
+      '<div class="dcol"><h3>Farm plan</h3><div class="chips">' +
       '<span class="chip">chain <b>' + esc(fm.chain) + '</b></span><span class="chip">min capital <b>' + usd(fm.min_capital_usd) + '</b></span>' +
       '<span class="chip">gas <b>' + usd(fm.gas_total_usd) + '</b> / ' + fm.tx_total + ' tx</span><span class="chip">every <b>' + fm.cadence + '</b></span><span class="chip"><b>' + fm.weeks + '</b> weeks</span></div>' +
       '<ol class="steps">' + r.farm_steps.map(function (s) {
         var m = /\s(\(~\d+ min[^)]*\))$/.exec(s);
         return '<li>' + (m ? esc(s.slice(0, m.index)) + ' <span class="t">' + esc(m[1]) + '</span>' : esc(s)) + '</li>';
-      }).join('') + '</ol>' +
-      '<h3>Record (snapshot ' + D.as_of + ')</h3><div class="raw">' + esc(raw) + '</div>';
+      }).join('') + '</ol></div></div>';
     $('d-close').onclick = function () { set('p', ''); };
   }
+  function selected() { return S.p ? D.rows.filter(function (x) { return x.slug === S.p; })[0] : null; }
 
   // ---- model, live, set aside ------------------------------------------------------------------
   function heldOutCard() {
@@ -281,11 +282,12 @@
   function render() {
     renderHeader();
     renderFilters();
-    if (S.view === 'model') renderModel();
+    var r = selected();
+    if (r) { $('filters').hidden = true; renderDetail(r); window.scrollTo(0, 0); }
+    else if (S.view === 'model') renderModel();
     else if (S.view === 'live') renderLive();
     else if (S.view === 'aside') renderAside();
     else renderBoard();
-    renderDetail();
   }
 
   Array.prototype.forEach.call($('tabs').children, function (b) {

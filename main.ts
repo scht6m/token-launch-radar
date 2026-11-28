@@ -134,8 +134,24 @@ const live = snap.protocols
   .sort((a, b) => b.mcap_usd! - a.mcap_usd! || (a.slug < b.slug ? -1 : 1))
   .map((p) => ({ slug: p.slug, name: p.name, category: p.category, family: familyOf(p.category), symbol: p.symbol, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio: Math.round((p.mcap_usd! / p.tvl_usd) * 1000) / 1000, chains: p.chains, change_7d: p.change_7d, listed_at: p.listed_at }));
 
+// Where every protocol in the snapshot went: each falls in exactly one group, first rule that matches.
+const onBoard = new Set(rows.map((r) => r.slug));
+const asideSet = new Set(setAside.map((a) => a.slug));
+const GROUPS: [string, string, (p: Protocol) => boolean][] = [
+  ['board_watchlist', 'ranked: on the watchlist', (p) => onBoard.has(p.slug) && watch.has(p.slug)],
+  ['board_off', 'ranked: off the watchlist, no token recorded', (p) => onBoard.has(p.slug)],
+  ['set_aside', 'set aside: no token recorded, product of a traded token', (p) => asideSet.has(p.slug)],
+  ['priced', 'token trades: market cap recorded (calibration set)', (p) => p.mcap_usd !== null && p.mcap_usd > 0],
+  ['mcap_zero', 'token recorded, market cap 0', (p) => p.mcap_usd !== null],
+  ['ticker_only', 'token recorded (ticker or CoinGecko id), no market cap', () => true],
+];
+const accounting = GROUPS.map(([key, label, test]) => ({ key, label, n: 0, test }));
+for (const p of snap.protocols) accounting.find((g) => g.test(p))!.n++;
+if (accounting.reduce((s, g) => s + g.n, 0) !== snap.protocols.length) fail('accounting groups do not add up to the snapshot');
+
 const data = {
   as_of: snap.as_of,
+  accounting: accounting.map(({ key, label, n }) => ({ key, label, n })),
   source: snap.source,
   floor_usd: snap.floor_usd,
   protocols_total: snap.protocols.length,
