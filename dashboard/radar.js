@@ -6,7 +6,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var TVL_STEPS = [0, 5e6, 25e6, 50e6, 100e6, 250e6, 1e9];
   var COLS = [
-    ['rank', '#', 'num'], ['name', 'Protocol', ''], ['category', 'Category', ''], ['chains', 'Chains', ''],
+    ['rank', '#', 'num'], ['name', 'Protocol', ''], ['token', 'Token', ''], ['category', 'Category', ''], ['chains', 'Chains', ''],
     ['tvl_usd', 'TVL', 'num'], ['change_7d', '7d', 'num'], ['age', 'Age', 'num'],
     ['implied_value_usd', 'Implied value (low - base - high)', ''], ['drop_per_1k_usd', '$ / $1k', 'num'], ['farm', 'Farm on', '']
   ];
@@ -51,14 +51,20 @@
   function set(k, v) { S[k] = v; writeHash(); }
 
   // ---- filtering and sorting -------------------------------------------------------------------
+  // Band: 'below' is the literal test tvl_usd < floor_usd, not "off the watchlist".
+  function inBand(r, b) {
+    if (b === 'watchlist') return r.watchlist;
+    if (b === 'off') return !r.watchlist;
+    if (b === 'below') return r.tvl_usd < D.floor_usd;
+    return true;
+  }
   function matches(r) {
     var q = S.q.toLowerCase();
     if (q && (r.name + ' ' + r.slug + ' ' + (r.category || '')).toLowerCase().indexOf(q) < 0) return false;
     if (S.cat && (r.category || 'Uncategorised') !== S.cat) return false;
     if (S.chain && r.chains.indexOf(S.chain) < 0) return false;
     if (r.tvl_usd < Number(S.tvl)) return false;
-    if (S.band === 'watchlist' && !r.watchlist) return false;
-    if (S.band === 'below' && r.watchlist) return false;
+    if (!inBand(r, S.band)) return false;
     if (S.win && r.factors.window !== S.win) return false;
     return true;
   }
@@ -67,6 +73,7 @@
     if (k === 'chains') return r.chains.length;
     if (k === 'farm') return r.farm.min_capital_usd;
     if (k === 'category') return r.category || '';
+    if (k === 'token') return r.token_status;
     if (k === 'name') return r.name.toLowerCase();
     return r[k] == null ? -Infinity : r[k];
   }
@@ -121,7 +128,12 @@
       '<label>Min TVL<select id="f-tvl">' + TVL_STEPS.map(function (t) {
         return '<option value="' + t + '"' + (String(t) === S.tvl ? ' selected' : '') + '>' + (t ? usd(t) + '+' : 'Any') + '</option>';
       }).join('') + '</select></label>' +
-      '<label>Band<select id="f-band"><option value="">Watchlist + below floor</option><option value="watchlist"' + (S.band === 'watchlist' ? ' selected' : '') + '>Watchlist only</option><option value="below"' + (S.band === 'below' ? ' selected' : '') + '>Below floor only (early finds)</option></select></label>' +
+      '<label>Band<select id="f-band">' + [
+        ['', 'Whole board'], ['watchlist', 'On watchlist'], ['off', 'Not on watchlist'], ['below', 'TVL below ' + usd(D.floor_usd) + ' floor']
+      ].map(function (o) {
+        var c = D.rows.filter(function (r) { return inBand(r, o[0]); }).length;
+        return '<option value="' + o[0] + '"' + (S.band === o[0] ? ' selected' : '') + '>' + o[1] + ' (' + c + ')</option>';
+      }).join('') + '</select></label>' +
       '<label>Launch window<select id="f-win">' + options(['early', 'prime', 'long-runway', 'unknown'], S.win, 'Any age') + '</select></label>' +
       '<button class="reset" id="f-reset">Reset</button>' +
       '<span class="count">' + n + ' of ' + D.rows.length + ' protocols</span>';
@@ -139,6 +151,10 @@
       '<span class="fill" style="width:' + w(r.implied_value_usd) + '%"></span></span>' +
       '<span class="vcell">' + usd(r.implied_value_usd) + '</span> <span class="note">' + usd(r.implied_low_usd) + ' to ' + usd(r.implied_high_usd) + '</span>';
   }
+  // Every ranked row records no token (pre-token); priced protocols live on their own tab, never ranked.
+  function tokenBadge(r) {
+    return r.token_status === 'no token recorded' ? '<span class="badge b-none">none recorded</span>' : '<span class="badge b-live">live</span>';
+  }
   function renderBoard() {
     var rows = visibleRows();
     var max = D.rows[0].implied_high_usd;
@@ -152,6 +168,7 @@
         '<td class="num rank">' + r.rank + '</td>' +
         '<td class="nm"><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') +
         '<span class="badge b-' + r.factors.window + '">' + r.factors.window + '</span></td>' +
+        '<td>' + tokenBadge(r) + '</td>' +
         '<td>' + esc(r.category || 'Uncategorised') + '</td>' +
         '<td class="chains" title="' + esc(r.chains.join(', ')) + '">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
         '<td class="num">' + usd(r.tvl_usd) + '</td>' +
@@ -205,7 +222,10 @@
       '<h3>Farm plan</h3><div class="chips">' +
       '<span class="chip">chain <b>' + esc(fm.chain) + '</b></span><span class="chip">min capital <b>' + usd(fm.min_capital_usd) + '</b></span>' +
       '<span class="chip">gas <b>' + usd(fm.gas_total_usd) + '</b> / ' + fm.tx_total + ' tx</span><span class="chip">every <b>' + fm.cadence + '</b></span><span class="chip"><b>' + fm.weeks + '</b> weeks</span></div>' +
-      '<ol class="steps">' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
+      '<ol class="steps">' + r.farm_steps.map(function (s) {
+        var m = /\s(\(~\d+ min[^)]*\))$/.exec(s);
+        return '<li>' + (m ? esc(s.slice(0, m.index)) + ' <span class="t">' + esc(m[1]) + '</span>' : esc(s)) + '</li>';
+      }).join('') + '</ol>' +
       '<h3>Record (snapshot ' + D.as_of + ')</h3><div class="raw">' + esc(raw) + '</div>';
     $('d-close').onclick = function () { set('p', ''); };
   }
@@ -216,8 +236,9 @@
     var row = function (name, e, rho) { return '<tr><td>' + name + '</td><td class="num">' + e.toFixed(3) + '</td><td class="num">' + rho.toFixed(3) + '</td></tr>'; };
     var ks = D.held_out_k.map(function (x) { return '<span class="chip' + (x.k === D.model.shrink_k ? ' on' : '') + '">k=' + x.k + ' <b>' + x.model_err.toFixed(3) + '</b></span>'; }).join('');
     return '<div class="card"><h2>Held-out validation (heldOut)</h2><p class="note">The ' + H.n + ' priced protocols, sorted by slug, split even/odd into two folds (' + H.fold_n.join(' + ') + '). Each fold\'s market caps are hidden, the calibration is rebuilt from the other fold, and the hidden ones are predicted with the full model. Naive baseline: TVL x the training fold\'s global median mcap/TVL.</p>' +
-      '<table><thead><tr><th></th><th class="num">Median |log10(pred/mcap)|</th><th class="num">Spearman</th></tr></thead><tbody>' +
-      row('Model (category ratio x factors)', H.model_err, H.model_rho) + row('Naive (TVL x global ratio)', H.naive_err, H.naive_rho) + '</tbody></table>' +
+      '<table><thead><tr><th>Predictor</th><th class="num">Error</th><th class="num">Spearman</th></tr></thead><tbody>' +
+      row('Model', H.model_err, H.model_rho) + row('Naive', H.naive_err, H.naive_rho) + '</tbody></table>' +
+      '<p class="note">Error = median |log10(pred / mcap)| over the ' + H.n + ' hidden market caps. Spearman = rank correlation of prediction and market cap.</p>' +
       '<p class="note">Lower error is better: ' + H.model_err.toFixed(3) + ' means a typical prediction is off by a factor of ' + Math.pow(10, H.model_err).toFixed(1) + ' (naive ' + Math.pow(10, H.naive_err).toFixed(1) + '). ' + (H.model_err < H.naive_err ? 'The model beats the baseline, by a modest margin' : 'The model does NOT beat the baseline on this snapshot') + '; market caps stay noisy at this scale.</p>' +
       '<p class="note">Same check at other shrinkage strengths (k=' + D.model.shrink_k + ' was set before this check and is kept):</p><div class="chips">' + ks + '</div>' +
       '<p class="recheck ' + (V.held_out_same ? 'ok' : 'bad') + '">page recompute ' + (V.held_out_same ? '✓' : '✗') + ' model.js heldOut(): model ' + P.model_err.toFixed(3) + ' vs naive ' + P.naive_err.toFixed(3) + (V.held_out_same ? ' = program output' : ' ≠ program output') + '</p></div>';
@@ -248,7 +269,7 @@
     $('view').innerHTML = '<p class="note">Protocols whose DefiLlama record carries a token with a market cap. They are not ranked: their market cap is the market\'s own value, and their mcap/TVL ratios calibrate the model.</p>' +
       '<table><thead><tr><th>Protocol</th><th>Symbol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">mcap/TVL</th></tr></thead><tbody>' +
       D.live.map(function (l) {
-        return '<tr><td class="pname">' + esc(l.name) + '<span class="badge b-fam">live</span></td><td>' + esc(l.symbol || '-') + '</td><td>' + esc(l.category || '-') + '</td><td class="num">' + usd(l.tvl_usd) + '</td><td class="num">' + usd(l.mcap_usd) + '</td><td class="num">' + l.ratio.toFixed(3) + '</td></tr>';
+        return '<tr><td class="pname">' + esc(l.name) + '<span class="badge b-live">live</span></td><td>' + esc(l.symbol || '-') + '</td><td>' + esc(l.category || '-') + '</td><td class="num">' + usd(l.tvl_usd) + '</td><td class="num">' + usd(l.mcap_usd) + '</td><td class="num">' + l.ratio.toFixed(3) + '</td></tr>';
       }).join('') + '</tbody></table>';
   }
   function renderAside() {

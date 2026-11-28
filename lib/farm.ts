@@ -65,6 +65,16 @@ export const PLANS: Record<Family, FamilyPlan> = {
   },
 };
 
+/** Hands-on minutes per step, by family: planning estimates (KYC makes RWA onboarding the longest). */
+const STEP_MINUTES: Record<Family, { fund: number; verify: number; open: number; repeat: number }> = {
+  lending: { fund: 15, verify: 10, open: 15, repeat: 5 },
+  vault: { fund: 15, verify: 10, open: 15, repeat: 5 },
+  trading: { fund: 15, verify: 10, open: 20, repeat: 10 },
+  rwa: { fund: 15, verify: 10, open: 45, repeat: 5 },
+  restake: { fund: 15, verify: 10, open: 10, repeat: 5 },
+  infra: { fund: 15, verify: 10, open: 10, repeat: 5 },
+};
+
 /** The chain to farm on: the cheapest among the first three chains DefiLlama lists for it. */
 export function farmChain(chains: string[]): { chain: string; gas: number; primary: string } {
   const primary = chains[0] ?? 'Ethereum';
@@ -103,13 +113,14 @@ export function farmPlan(p: Protocol, s: Score): FarmPlan {
   const minCapital = Math.max(plan.min_usd, Math.ceil(gasTotal * 20 / 50) * 50);
   const cat = p.category ?? 'uncategorised';
   const perK = s.drop_per_1k;
+  const t = STEP_MINUTES[fam];
   const steps = [
-    `Fund a fresh wallet on ${chain}${chain === primary ? '' : ` (cheaper than its main chain ${primary})`} with at least ${usd(minCapital)} plus ${usd(gasTotal)} for gas: about ${txTotal} transactions at ~${usd(gas)} each over ${weeks} weeks.`,
-    `Reach ${p.name} through DefiLlama's page for it (slug ${p.slug}) and check the contract address before signing; DefiLlama records no token for it, so treat any "${p.name} token" offer as a scam until the team announces one.`,
-    plan.open(p.name, chain, cat),
-    `Every ${plan.cadence}: ${plan.repeat} (~${plan.tx_per_month} tx a month, ~${usd(plan.tx_per_month * gas)} gas a month on ${chain}).`,
-    `Hold the position ${weeks} weeks (${s.window === 'early' ? 'listed under 180 days ago: points programs often start early' : s.window === 'prime' ? 'listed 6 to 18 months ago: the usual window before a token' : 'long run with no token recorded: cap the time you commit'}); at the model's base value a 10% user allocation is ~${usd(perK)} per $1,000 deposited.`,
-    `Exit rule: withdraw if TVL falls more than 25% in a week (now ${p.change_7d === null ? 'unreported' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}) or a token launches; main risk: ${plan.risk}.`,
+    `Fund a fresh wallet on ${chain}${chain === primary ? '' : ` (cheaper than its main chain ${primary})`} with at least ${usd(minCapital)} plus ${usd(gasTotal)} for gas: about ${txTotal} transactions at ~${usd(gas)} each over ${weeks} weeks. (~${t.fund} min)`,
+    `Reach ${p.name} through DefiLlama's page for it (slug ${p.slug}) and check the contract address before signing; DefiLlama records no token for it, so treat any "${p.name} token" offer as a scam until the team announces one. (~${t.verify} min)`,
+    `${plan.open(p.name, chain, cat)} (~${t.open} min)`,
+    `Every ${plan.cadence}: ${plan.repeat} (~${plan.tx_per_month} tx a month, ~${usd(plan.tx_per_month * gas)} gas a month on ${chain}). (~${t.repeat} min each time)`,
+    `Hold the position ${weeks} weeks (${s.window === 'early' ? 'listed under 180 days ago: points programs often start early' : s.window === 'prime' ? 'listed 6 to 18 months ago: the usual window before a token' : 'long run with no token recorded: cap the time you commit'}); at the model's base value a 10% user allocation is ~${usd(perK)} per $1,000 deposited. (~5 min a week to check)`,
+    `Exit rule: withdraw if TVL falls more than 25% in a week (now ${p.change_7d === null ? 'unreported' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}) or a token launches; main risk: ${plan.risk}. (~10 min)`,
   ];
   return { chain, primary_chain: primary, gas_per_tx: gas, weeks, tx_total: txTotal, gas_total: Math.round(gasTotal * 100) / 100, min_capital: minCapital, cadence: plan.cadence, steps };
 }
