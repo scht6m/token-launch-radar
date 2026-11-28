@@ -73,8 +73,18 @@ const scored = candidates
   .map((p) => ({ p, s: scoreProtocol(p, snap.as_of, cal) }))
   .sort((a, b) => b.s.base - a.s.base || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
 
+// Peer position: where each protocol sits among the board's protocols of the same category.
+const peerCount = new Map<string, number>();
+const peerRank = scored.map(({ p }) => {
+  const c = p.category ?? 'Uncategorised';
+  const n = (peerCount.get(c) ?? 0) + 1;
+  peerCount.set(c, n);
+  return n;
+});
+
 const rows = scored.map(({ p, s }, i) => {
   const f = farmPlan(p, s);
+  const cat = p.category ?? 'Uncategorised';
   return {
     rank: i + 1,
     slug: p.slug,
@@ -85,6 +95,7 @@ const rows = scored.map(({ p, s }, i) => {
     farm_steps: f.steps,
     category: p.category,
     family: familyOf(p.category),
+    peer: { rank: peerRank[i]!, of: peerCount.get(cat)! },
     chains: p.chains,
     tvl_usd: p.tvl_usd,
     change_7d: p.change_7d,

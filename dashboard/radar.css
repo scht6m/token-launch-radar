@@ -44,6 +44,7 @@ button, input, select { font: inherit; color: inherit; }
 .tabs button[aria-current="true"] { color: var(--text); border-bottom-color: var(--amber); }
 
 .filters { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; padding: var(--s3) var(--s5); background: var(--panel); border-bottom: 1px solid var(--line); }
+.filters[hidden] { display: none; }
 .filters label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .filters input, .filters select { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 6px var(--s2); min-width: 130px; text-transform: none; letter-spacing: 0; font-size: 13px; }
 .filters input[type="search"] { min-width: 220px; }
@@ -62,6 +63,8 @@ tbody tr.sel { background: #1a2633; box-shadow: inset 3px 0 var(--amber); }
 .num { text-align: right; font-family: var(--mono); white-space: nowrap; }
 .rank { color: var(--muted); font-family: var(--mono); }
 .pname { font-weight: 600; }
+td.nm, td.vc { white-space: nowrap; }
+td.vc .note { font-family: var(--mono); font-size: 11px; }
 .chains { color: var(--muted); max-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .up { color: var(--green); }
 .down { color: var(--red); }
@@ -73,7 +76,7 @@ tbody tr.sel { background: #1a2633; box-shadow: inset 3px 0 var(--amber); }
 .b-long-runway, .b-unknown { color: var(--muted); border-color: var(--line); }
 .b-fam { color: var(--text); border-color: var(--line); background: var(--panel-2); margin-left: 0; }
 
-.vbar { position: relative; width: 150px; height: 10px; background: #0f161e; border-radius: 5px; display: inline-block; vertical-align: middle; margin-right: var(--s2); }
+.vbar { position: relative; width: 96px; height: 10px; background: #0f161e; border-radius: 5px; display: inline-block; vertical-align: middle; margin-right: var(--s2); }
 .vbar .rng { position: absolute; top: 4px; height: 2px; background: var(--amber-dim); }
 .vbar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, var(--amber-dim), var(--amber)); border-radius: 5px; }
 .vcell { white-space: nowrap; font-family: var(--mono); }

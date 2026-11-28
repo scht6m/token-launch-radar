@@ -63,7 +63,7 @@ export const MODEL = {
   version: 'tlr-1',
   shrink_k: 4,
   ratio_min: 0.02,
-  ratio_max: 2,
+  ratio_max: 1.5, // caps a lone outlier (one priced Prediction Market trades at ~400x TVL)
   momentum_weight: 0.6,
   momentum_floor: -30,
   momentum_cap: 40,

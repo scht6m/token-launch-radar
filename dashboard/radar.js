@@ -21,10 +21,15 @@
     var a = Math.abs(x);
     if (a >= 1e9) return '$' + (x / 1e9).toFixed(2) + 'B';
     if (a >= 1e6) return '$' + (x / 1e6).toFixed(1) + 'M';
-    if (a >= 1e3) return '$' + (x / 1e3).toFixed(0) + 'K';
+    if (a >= 1e3) return '$' + (x / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    if (a >= 100 || x === Math.round(x)) return '$' + Math.round(x);
     return '$' + x.toFixed(x < 1 ? 3 : 2);
   }
-  function pct(x) { return x == null ? '-' : (x > 0 ? '+' : '') + x.toFixed(1) + '%'; }
+  function pct(x) {
+    if (x == null) return '-';
+    if (Math.abs(x) < 0.05) return '0.0%';
+    return (x > 0 ? '+' : '') + x.toFixed(1) + '%';
+  }
   function age(r) { return r.factors.age_days; }
 
   function readHash() {
@@ -123,7 +128,7 @@
     var w = function (x) { return Math.max(1, Math.min(100, Math.sqrt(x / max) * 100)); };
     return '<span class="vbar"><span class="rng" style="left:' + w(r.implied_low_usd) + '%;width:' + Math.max(1, w(r.implied_high_usd) - w(r.implied_low_usd)) + '%"></span>' +
       '<span class="fill" style="width:' + w(r.implied_value_usd) + '%"></span></span>' +
-      '<span class="vcell">' + usd(r.implied_value_usd) + '</span> <span class="note">' + usd(r.implied_low_usd) + '-' + usd(r.implied_high_usd) + '</span>';
+      '<span class="vcell">' + usd(r.implied_value_usd) + '</span> <span class="note">' + usd(r.implied_low_usd) + ' to ' + usd(r.implied_high_usd) + '</span>';
   }
   function renderBoard() {
     var rows = visibleRows();
@@ -136,14 +141,14 @@
       var ch = r.change_7d;
       return '<tr data-slug="' + esc(r.slug) + '"' + (r.slug === S.p ? ' class="sel"' : '') + '>' +
         '<td class="num rank">' + r.rank + '</td>' +
-        '<td><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') +
+        '<td class="nm"><span class="pname">' + esc(r.name) + '</span>' + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') +
         '<span class="badge b-' + r.factors.window + '">' + r.factors.window + '</span></td>' +
         '<td>' + esc(r.category || 'Uncategorised') + '</td>' +
         '<td class="chains" title="' + esc(r.chains.join(', ')) + '">' + esc(r.chains.slice(0, 3).join(', ')) + (r.chains.length > 3 ? ' +' + (r.chains.length - 3) : '') + '</td>' +
         '<td class="num">' + usd(r.tvl_usd) + '</td>' +
         '<td class="num ' + (ch > 0 ? 'up' : ch < 0 ? 'down' : '') + '">' + pct(ch) + '</td>' +
         '<td class="num">' + (age(r) == null ? '-' : age(r) + 'd') + '</td>' +
-        '<td>' + valueCell(r, max) + '</td>' +
+        '<td class="vc">' + valueCell(r, max) + '</td>' +
         '<td class="num">' + usd(r.drop_per_1k_usd) + '</td>' +
         '<td>' + esc(r.farm.chain) + ' <span class="note">min ' + usd(r.farm.min_capital_usd) + '</span></td></tr>';
     }).join('');
@@ -175,7 +180,7 @@
       ['x momentum', f.momentum.toFixed(3), '7d TVL change ' + pct(r.change_7d) + ', clamped ' + D.model.momentum_floor + '% to +' + D.model.momentum_cap + '%', f.momentum / 1.3],
       ['x runway', f.runway.toFixed(3), (f.age_days == null ? 'no listing day: neutral ' : f.age_days + ' days tracked with no token recorded') + ' (' + f.window + ')', f.runway / 1.2],
       ['x breadth', f.breadth.toFixed(3), r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), f.breadth / 1.25],
-      ['= base value', usd(r.implied_value_usd), 'rank ' + r.rank + ' of ' + D.rows.length, r.implied_value_usd / D.rows[0].implied_value_usd]
+      ['= base value', usd(r.implied_value_usd), 'rank ' + r.rank + ' of ' + D.rows.length + '; #' + r.peer.rank + ' of ' + r.peer.of + ' ' + (r.category || 'uncategorised') + ' on the board',r.implied_value_usd / D.rows[0].implied_value_usd]
     ];
     var raw = JSON.stringify({ slug: r.slug, name: r.name, category: r.category, chains: r.chains, tvl_usd: r.tvl_usd, change_7d: r.change_7d, listed_at: r.listed_at, token: r.token_status }, null, 1);
     el.innerHTML = '<button class="close" id="d-close" aria-label="Close">Close</button>' +
