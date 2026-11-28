@@ -65,8 +65,17 @@ export const PLANS: Record<Family, FamilyPlan> = {
   },
 };
 
+/** Assumptions of the farm verdict, all shown on the page. */
+export const VERDICT = {
+  airdrop_share: 0.1, // share of the token assumed to go to depositors, pro rata to TVL
+  tbill_rate: 0.04, // a year: what the deposit would earn idle in T-bills instead
+  farm_per_hour: 25, // net USD per hands-on hour at or above which a plan is FARM
+  check_minutes_per_week: 5,
+  exit_minutes: 10,
+};
+
 /** Hands-on minutes per step, by family: planning estimates (KYC makes RWA onboarding the longest). */
-const STEP_MINUTES: Record<Family, { fund: number; verify: number; open: number; repeat: number }> = {
+export const STEP_MINUTES: Record<Family, { fund: number; verify: number; open: number; repeat: number }> = {
   lending: { fund: 15, verify: 10, open: 15, repeat: 5 },
   vault: { fund: 15, verify: 10, open: 15, repeat: 5 },
   trading: { fund: 15, verify: 10, open: 20, repeat: 10 },
@@ -100,6 +109,42 @@ export interface FarmPlan {
   min_capital: number;
   cadence: string;
   steps: string[];
+  verdict: Verdict;
+}
+
+export interface Verdict {
+  label: 'FARM' | 'MARGINAL' | 'SKIP';
+  deposit: number;
+  drop: number;
+  gas: number;
+  opportunity: number;
+  cost: number;
+  net: number;
+  minutes: number;
+  per_hour: number;
+  farm_at_deposit: number | null;
+}
+
+const cents = (x: number): number => Math.round(x * 100) / 100;
+
+/**
+ * Is the plan worth the time? deposit = the plan's minimum capital; drop = base x airdrop_share x
+ * deposit / TVL; cost = gas + deposit x tbill_rate x weeks / 52; net = drop - cost; hours = the plan's
+ * hands-on minutes / 60. FARM when net per hour >= farm_per_hour, MARGINAL when net > 0, else SKIP.
+ */
+export function farmVerdict(base: number, tvl: number, deposit: number, gasTotal: number, weeks: number, minutes: number): Verdict {
+  const drop = tvl > 0 ? cents(base * VERDICT.airdrop_share * deposit / tvl) : 0;
+  const gas = cents(gasTotal);
+  const opportunity = cents(deposit * VERDICT.tbill_rate * weeks / 52);
+  const cost = cents(gas + opportunity);
+  const net = cents(drop - cost);
+  const perHour = cents(net / (minutes / 60));
+  const label = perHour >= VERDICT.farm_per_hour ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
+  // The deposit at which the same plan would reach farm_per_hour (drop and T-bill cost both scale with
+  // it, gas and time do not), rounded up to $100; null when each extra dollar earns less than T-bills.
+  const perDollar = (tvl > 0 ? base * VERDICT.airdrop_share / tvl : 0) - VERDICT.tbill_rate * weeks / 52;
+  const farmAt = perDollar > 0 ? Math.ceil((VERDICT.farm_per_hour * minutes / 60 + gasTotal) / perDollar / 100) * 100 : null;
+  return { label, deposit, drop, gas, opportunity, cost, net, minutes, per_hour: perHour, farm_at_deposit: farmAt };
 }
 
 /** One protocol's plan: 6 steps, each with cost, cadence or duration. */
@@ -112,15 +157,18 @@ export function farmPlan(p: Protocol, s: Score): FarmPlan {
   const gasTotal = txTotal * gas;
   const minCapital = Math.max(plan.min_usd, Math.ceil(gasTotal * 20 / 50) * 50);
   const cat = p.category ?? 'uncategorised';
-  const perK = s.drop_per_1k;
   const t = STEP_MINUTES[fam];
+  const repeats = Math.ceil(plan.tx_per_month * weeks / 4.33);
+  const minutes = t.fund + t.verify + t.open + t.repeat * repeats + VERDICT.check_minutes_per_week * weeks + VERDICT.exit_minutes;
+  const v = farmVerdict(s.base, p.tvl_usd, minCapital, gasTotal, weeks, minutes);
   const steps = [
     `Fund a fresh wallet on ${chain}${chain === primary ? '' : ` (cheaper than its main chain ${primary})`} with at least ${usd(minCapital)} plus ${usd(gasTotal)} for gas: about ${txTotal} transactions at ~${usd(gas)} each over ${weeks} weeks. (~${t.fund} min)`,
     `Reach ${p.name} through DefiLlama's page for it (slug ${p.slug}) and check the contract address before signing; DefiLlama records no token for it, so treat any "${p.name} token" offer as a scam until the team announces one. (~${t.verify} min)`,
     `${plan.open(p.name, chain, cat)} (~${t.open} min)`,
     `Every ${plan.cadence}: ${plan.repeat} (~${plan.tx_per_month} tx a month, ~${usd(plan.tx_per_month * gas)} gas a month on ${chain}). (~${t.repeat} min each time)`,
-    `Hold the position ${weeks} weeks (${s.window === 'early' ? 'listed under 180 days ago: points programs often start early' : s.window === 'prime' ? 'listed 6 to 18 months ago: the usual window before a token' : 'long run with no token recorded: cap the time you commit'}); at the model's base value a 10% user allocation is ~${usd(perK)} per $1,000 deposited. (~5 min a week to check)`,
-    `Exit rule: withdraw if TVL falls more than 25% in a week (now ${p.change_7d === null ? 'unreported' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}) or a token launches; main risk: ${plan.risk}. (~10 min)`,
+    `Hold the position ${weeks} weeks (${s.window === 'early' ? 'listed under 180 days ago: points programs often start early' : s.window === 'prime' ? 'listed 6 to 18 months ago: the usual window before a token' : 'long run with no token recorded: cap the time you commit'}); check the position and any points dashboard once a week. (~${VERDICT.check_minutes_per_week} min a week to check)`,
+    `Exit rule: withdraw if TVL falls more than 25% in a week (now ${p.change_7d === null ? 'unreported' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`}) or a token launches; main risk: ${plan.risk}. (~${VERDICT.exit_minutes} min)`,
+    `Verdict ${v.label}: a ${usd(v.deposit)} deposit for ${weeks} weeks expects a ${usd(v.drop)} drop (base value x ${VERDICT.airdrop_share * 100}% airdrop x deposit / TVL) minus ${usd(v.cost)} costs (gas ${usd(v.gas)} + ${usd(v.opportunity)} T-bill yield forgone at ${VERDICT.tbill_rate * 100}%/yr) = net ${v.net < 0 ? '-' : ''}${usd(Math.abs(v.net))} for ~${(minutes / 60).toFixed(1)} h hands-on, ${v.per_hour < 0 ? '-' : ''}${usd(Math.abs(v.per_hour))}/h (FARM at ${usd(VERDICT.farm_per_hour)}/h or more, MARGINAL if net > 0)${v.label === 'FARM' ? '' : v.farm_at_deposit === null ? '; no deposit size makes it FARM' : `; FARM from a ~${usd(v.farm_at_deposit)} deposit`}.`,
   ];
-  return { chain, primary_chain: primary, gas_per_tx: gas, weeks, tx_total: txTotal, gas_total: Math.round(gasTotal * 100) / 100, min_capital: minCapital, cadence: plan.cadence, steps };
+  return { chain, primary_chain: primary, gas_per_tx: gas, weeks, tx_total: txTotal, gas_total: Math.round(gasTotal * 100) / 100, min_capital: minCapital, cadence: plan.cadence, steps, verdict: v };
 }

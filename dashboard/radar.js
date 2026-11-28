@@ -8,9 +8,9 @@
   var COLS = [
     ['rank', '#', 'num'], ['name', 'Protocol (every row: no token recorded)', ''], ['category', 'Category', ''], ['chains', 'Chains', ''],
     ['tvl_usd', 'TVL', 'num'], ['change_7d', '7d', 'num'], ['age', 'Age', 'num'],
-    ['implied_value_usd', 'Implied value (low - base - high)', ''], ['drop_per_1k_usd', '$ / $1k', 'num'], ['farm', 'Farm on', '']
+    ['implied_value_usd', 'Implied value (low - base - high)', ''], ['verdict', 'Farm verdict: net $/h', ''], ['farm', 'Farm on', '']
   ];
-  var DEFAULTS = { view: 'board', q: '', cat: '', chain: '', tvl: '0', band: '', win: '', sort: 'rank', dir: 'asc', p: '' };
+  var DEFAULTS = { view: 'board', q: '', cat: '', chain: '', tvl: '0', band: '', win: '', v: '', sort: 'rank', dir: 'asc', p: '' };
   var S = {};
   // The page's own check: model.js recomputes every row from the raw snapshot fields.
   var V = window.RadarModel.verify(D);
@@ -33,6 +33,9 @@
     return (x > 0 ? '+' : '') + x.toFixed(1) + '%';
   }
   function age(r) { return r.factors.age_days; }
+  // Signed dollars with cents for the farm verdict (net can be negative).
+  function money(x) { return (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2); }
+  function verdictBadge(v) { return '<span class="badge v-' + v.label + '">' + v.label + '</span>'; }
 
   function readHash() {
     S = Object.assign({}, DEFAULTS);
@@ -66,9 +69,11 @@
     if (r.tvl_usd < Number(S.tvl)) return false;
     if (!inBand(r, S.band)) return false;
     if (S.win && r.factors.window !== S.win) return false;
+    if (S.v && r.verdict.label !== S.v) return false;
     return true;
   }
   function sortKey(r, k) {
+    if (k === 'verdict') return r.verdict.per_hour;
     if (k === 'age') return age(r) == null ? -1 : age(r);
     if (k === 'chains') return r.chains.length;
     if (k === 'farm') return r.farm.min_capital_usd;
@@ -142,10 +147,14 @@
         return '<option value="' + o[0] + '"' + (S.band === o[0] ? ' selected' : '') + '>' + o[1] + ' (' + c + ')</option>';
       }).join('') + '</select></label>' +
       '<label>Launch window<select id="f-win">' + options(['early', 'prime', 'long-runway', 'unknown'], S.win, 'Any age') + '</select></label>' +
+      '<label>Farm verdict<select id="f-v">' + [['', 'Any verdict'], ['FARM', 'FARM'], ['MARGINAL', 'MARGINAL'], ['SKIP', 'SKIP']].map(function (o) {
+        var c = D.rows.filter(function (r) { return !o[0] || r.verdict.label === o[0]; }).length;
+        return '<option value="' + o[0] + '"' + (S.v === o[0] ? ' selected' : '') + '>' + o[1] + ' (' + c + ')</option>';
+      }).join('') + '</select></label>' +
       '<button class="reset" id="f-reset">Reset</button>' +
       '<span class="count">' + n + ' of ' + D.rows.length + ' protocols</span>';
     $('f-q').oninput = function (e) { S.q = e.target.value; clearTimeout(renderFilters.t); renderFilters.t = setTimeout(writeHash, 150); };
-    [['f-cat', 'cat'], ['f-chain', 'chain'], ['f-tvl', 'tvl'], ['f-band', 'band'], ['f-win', 'win']].forEach(function (p) {
+    [['f-cat', 'cat'], ['f-chain', 'chain'], ['f-tvl', 'tvl'], ['f-band', 'band'], ['f-win', 'win'], ['f-v', 'v']].forEach(function (p) {
       $(p[0]).onchange = function (e) { set(p[1], e.target.value); };
     });
     $('f-reset').onclick = function () { var v = S.view; S = Object.assign({}, DEFAULTS); S.view = v; writeHash(); };
@@ -182,8 +191,8 @@
         '<td class="num ' + (ch > 0 ? 'up' : ch < 0 ? 'down' : '') + '">' + pct(ch) + '</td>' +
         '<td class="num">' + (age(r) == null ? '-' : age(r) + 'd') + '</td>' +
         '<td class="vc">' + valueCell(r, max) + '</td>' +
-        '<td class="num">' + usd(r.drop_per_1k_usd) + '</td>' +
-        '<td>' + esc(r.farm.chain) + ' <span class="note">min ' + usd(r.farm.min_capital_usd) + '</span></td></tr>';
+        '<td>' + verdictBadge(r.verdict) + ' <span class="vnum">' + money(r.verdict.per_hour) + '/h</span></td>' +
+        '<td title="deposit ' + usd(r.farm.min_capital_usd) + '">' + esc(r.farm.chain) + '</td></tr>';
     }).join('');
     var off = D.rows.filter(function (r) { return !r.watchlist; }).length, par = D.rows.filter(function (r) { return r.parent; }).length;
     $('view').innerHTML = '<p class="note lead">The ' + D.watchlist_size + ' watchlist slugs are a floor, not a ceiling: the ' + off + ' <span class="badge b-off">off-list</span> rows record no token and pass the same wrapper rules, only without the ' + usd(D.floor_usd) + ' TVL floor. ' +
@@ -204,6 +213,20 @@
   }
 
   // ---- detail ----------------------------------------------------------------------------------
+  // Is the plan worth the time: drop minus costs over hands-on hours, with every assumption named.
+  function verdictBox(r) {
+    var v = r.verdict, R = D.verdict_rules, pv = V.bySlug[r.slug].verdict, same = JSON.stringify(pv) === JSON.stringify(v);
+    var cell = function (k, x, n) { return '<div><span>' + k + '</span><b>' + x + '</b>' + (n ? '<i>' + n + '</i>' : '') + '</div>'; };
+    return '<div class="verdict v-' + v.label + '"><h3>Farm verdict ' + verdictBadge(v) + '</h3><div class="vgrid">' +
+      cell('Deposit', usd(v.deposit), 'plan minimum') +
+      cell('Expected drop', money(v.drop), 'base x ' + R.airdrop_share * 100 + '% x deposit / TVL') +
+      cell('Costs', money(v.cost), 'gas ' + money(v.gas) + ' + T-bill ' + money(v.opportunity)) +
+      cell('Net', money(v.net), (v.minutes / 60).toFixed(1) + ' h hands-on') +
+      cell('Net per hour', money(v.per_hour) + '/h', 'FARM at $' + R.farm_per_hour + '/h') + '</div>' +
+      '<p class="note">' + (v.label === 'FARM' ? 'Clears the hourly bar at the minimum deposit.' : v.farm_at_deposit === null ? 'Each extra dollar earns less than T-bills here: no deposit size makes it FARM.' : 'The same plan would clear $' + R.farm_per_hour + '/h from a ~' + usd(v.farm_at_deposit) + ' deposit (drop and T-bill cost scale with the deposit; gas and time do not).') +
+      ' Opportunity cost: ' + R.tbill_rate * 100 + '%/yr T-bills over ' + r.farm.weeks + ' weeks. The ' + R.airdrop_share * 100 + '% airdrop share is an assumption, not a promise.</p>' +
+      '<p class="recheck ' + (same ? 'ok' : 'bad') + '">page recompute ' + (same ? '✓' : '✗') + ' model.js farmOf(): ' + pv.label + ' ' + money(pv.per_hour) + '/h ' + (same ? '= board.json' : '≠ board.json') + '</p></div>';
+  }
   // A full-width page of its own (#p=<slug>), so the board is never covered by a drawer.
   function renderDetail(r) {
     var el = $('view');
@@ -230,7 +253,7 @@
         return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td><td><div class="fbar"><i style="width:' + Math.min(100, x[3] * 100) + '%"></i></div></td><td class="note">' + esc(x[2]) + '</td></tr>';
       }).join('') + '</table>' + check +
       '<h3>Record (snapshot ' + D.as_of + ')</h3><div class="raw">' + esc(raw) + '</div></div>' +
-      '<div class="dcol"><h3>Farm plan</h3><div class="chips">' +
+      '<div class="dcol">' + verdictBox(r) + '<h3>Farm plan</h3><div class="chips">' +
       '<span class="chip">chain <b>' + esc(fm.chain) + '</b></span><span class="chip">min capital <b>' + usd(fm.min_capital_usd) + '</b></span>' +
       '<span class="chip">gas <b>' + usd(fm.gas_total_usd) + '</b> / ' + fm.tx_total + ' tx</span><span class="chip">every <b>' + fm.cadence + '</b></span><span class="chip"><b>' + fm.weeks + '</b> weeks</span></div>' +
       '<ol class="steps">' + r.farm_steps.map(function (s) {
@@ -291,7 +314,9 @@
       '<div class="card"><h2>Implied value (scoreProtocol)</h2><div class="formula">base = TVL x ' + (on('category') ? 'ratio[category]' : 'global ratio') + TERMS_TXT.filter(function (t) { return on(t[0]); }).map(function (t) { return '<br>&nbsp; x ' + t[1]; }).join('') + '<br>&nbsp; x ' + M.parent_discount + ' if a parent token trades<br>low/high = base x family quartile spread</div>' +
       '<p class="note">Kept terms: ' + D.ablation.kept.join(' + ') + '. Tested and switched off by the ablation (factor fixed at 1): ' + (TERMS_TXT.filter(function (t) { return !on(t[0]); }).map(function (t) { return t[0] + ' ' + t[1]; }).join('; ') || 'none') + '.</p>' +
       '<p class="note">runway: ' + M.runway_start + ' at listing rising to ' + M.runway_peak + ' at ' + M.runway_peak_days + ' days; after ' + M.runway_fade_after_days + ' days it fades ' + M.runway_fade_per_year + ' a year to ' + M.runway_floor + '. No listing day: ' + M.runway_unknown + '. Every row is scored by the same function; no protocol name is special-cased.</p>' +
-      '<p class="note">$ / $1k: base value x ' + M.user_share + ' (an assumed user allocation) / TVL x 1,000: what a pro-rata depositor would hold per $1,000 at the base value.</p></div>' +
+      '</div><div class="card"><h2>Farm verdict (farmVerdict)</h2><div class="formula">drop = base x ' + D.verdict_rules.airdrop_share + ' x deposit / TVL<br>cost = gas + deposit x ' + D.verdict_rules.tbill_rate + ' x weeks/52<br>net/h = (drop - cost) / (minutes/60)</div>' +
+      '<p class="note">Deposit = the plan\'s minimum capital. ' + D.verdict_rules.airdrop_share * 100 + '% of the token to depositors pro rata to TVL and a ' + D.verdict_rules.tbill_rate * 100 + '%/yr T-bill alternative are assumptions. Hands-on minutes = the minutes on every plan step, including ' + D.verdict_rules.check_minutes_per_week + ' min a week of checks. FARM: net at or above $' + D.verdict_rules.farm_per_hour + '/h; MARGINAL: net above 0 but below that; SKIP: net 0 or less.</p>' +
+      '<div class="chips">' + ['FARM', 'MARGINAL', 'SKIP'].map(function (l) { return '<span class="chip">' + l + ' <b>' + D.rows.filter(function (r) { return r.verdict.label === l; }).length + '</b></span>'; }).join('') + '</div></div>' +
       '<div class="card"><h2>Calibration (calibrateRatios)</h2><p class="note">Median mcap/TVL of the ' + C.global_n + ' protocols in this snapshot that trade a token (global ' + C.global.toFixed(3) + '), pooled in log space: category toward family (k=' + M.shrink_k + '), family toward global, clamped ' + M.ratio_min + ' to ' + M.ratio_max + '.</p>' +
       '<table><thead><tr><th>Family</th><th class="num">Priced</th><th class="num">Ratio</th><th class="num">Low / high</th></tr></thead><tbody>' + fams + '</tbody></table></div>' +
       heldOutCard() +

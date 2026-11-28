@@ -175,6 +175,29 @@
     return { folds: 2, n: m.n, model_err: r3(m.err), naive_err: r3(n.err), model_rho: r3(m.rho), naive_rho: r3(n.rho), fold_n: m.fold_n };
   }
 
+  // farmPlan's numbers and farmVerdict: chain, weeks, transactions, minimum capital, minutes, verdict.
+  function window_(age) { return age === null ? 'unknown' : age < 180 ? 'early' : age < 540 ? 'prime' : 'long-runway'; }
+  function cents(x) { return Math.round(x * 100) / 100; }
+  function farmOf(D, r, base) {
+    var g = function (c) { return c in D.gas_usd ? D.gas_usd[c] : D.default_gas_usd; };
+    var primary = r.chains[0] || 'Ethereum', best = primary;
+    r.chains.slice(0, 3).forEach(function (c) { if (g(c) < g(best)) best = c; });
+    var plan = D.plan_minimums[familyOf(r.category)], t = plan.minutes, VR = D.verdict_rules;
+    var win = window_(ageDays(D.as_of, r.listed_at));
+    var weeks = win === 'early' ? 12 : win === 'prime' ? 8 : 6;
+    var txTotal = 3 + Math.ceil(plan.tx_per_month * weeks / 4.33), gasTotal = txTotal * g(best);
+    var deposit = Math.max(plan.min_usd, Math.ceil(gasTotal * 20 / 50) * 50);
+    var minutes = t.fund + t.verify + t.open + t.repeat * Math.ceil(plan.tx_per_month * weeks / 4.33) + VR.check_minutes_per_week * weeks + VR.exit_minutes;
+    var drop = r.tvl_usd > 0 ? cents(base * VR.airdrop_share * deposit / r.tvl_usd) : 0;
+    var gas = cents(gasTotal), opp = cents(deposit * VR.tbill_rate * weeks / 52), cost = cents(gas + opp), net = cents(drop - cost);
+    var perHour = cents(net / (minutes / 60));
+    var perDollar = (r.tvl_usd > 0 ? base * VR.airdrop_share / r.tvl_usd : 0) - VR.tbill_rate * weeks / 52;
+    return {
+      label: perHour >= VR.farm_per_hour ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP', deposit: deposit, drop: drop, gas: gas, opportunity: opp, cost: cost, net: net,
+      minutes: minutes, per_hour: perHour, farm_at_deposit: perDollar > 0 ? Math.ceil((VR.farm_per_hour * minutes / 60 + gasTotal) / perDollar / 100) * 100 : null
+    };
+  }
+
   /** Recompute ablation, term choice, parent matches and every row; equal means equal to the dollar. */
   function verify(D) {
     var ps = rawProtocols(D), cal = calibrate(ps), bad = [], bySlug = {};
@@ -183,8 +206,10 @@
       var par = parentOf(r, tokened);
       var v = impliedOf(r, D.as_of, cal, abl.kept, par);
       v.parent = par === null ? null : par.name;
+      v.verdict = farmOf(D, r, v.base);
       bySlug[r.slug] = v;
-      if (v.base !== r.implied_value_usd || v.low !== r.implied_low_usd || v.high !== r.implied_high_usd || v.parent !== r.parent) bad.push(r.slug);
+      if (v.base !== r.implied_value_usd || v.low !== r.implied_low_usd || v.high !== r.implied_high_usd || v.parent !== r.parent ||
+        JSON.stringify(v.verdict) !== JSON.stringify(r.verdict)) bad.push(r.slug);
     });
     var consts = Object.keys(M).every(function (k) { return M[k] === D.model[k]; });
     var ho = heldOut(ps, D.as_of, abl.kept);

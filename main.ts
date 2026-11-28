@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MODEL, ablation, calibrateRatios, familyOf, heldOut, parentOf, recordsNoToken, scoreProtocol, setAsideReason } from './lib/model.ts';
 import type { Protocol, Snapshot } from './lib/model.ts';
-import { GAS_USD, DEFAULT_GAS, PLANS, farmPlan } from './lib/farm.ts';
+import { GAS_USD, DEFAULT_GAS, PLANS, STEP_MINUTES, VERDICT, farmPlan } from './lib/farm.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -109,6 +109,7 @@ const rows = scored.map(({ p, s }, i) => {
     factors: { discount: s.discount, ratio: s.ratio, ratio_source: s.ratio_source, momentum: s.momentum, runway: s.runway, breadth: s.breadth, age_days: s.age_days, window: s.window },
     drop_per_1k_usd: s.drop_per_1k,
     farm: { chain: f.chain, primary_chain: f.primary_chain, gas_per_tx_usd: f.gas_per_tx, weeks: f.weeks, tx_total: f.tx_total, gas_total_usd: f.gas_total, min_capital_usd: f.min_capital, cadence: f.cadence },
+    verdict: f.verdict,
   };
 });
 
@@ -169,7 +170,8 @@ const data = {
   held_out_k: [0, 1, 2, 4, 8, 16].map((k) => ({ k, model_err: heldOut(snap.protocols, snap.as_of, abl.kept, k).model_err })),
   gas_usd: GAS_USD,
   default_gas_usd: DEFAULT_GAS,
-  plan_minimums: Object.fromEntries(Object.entries(PLANS).map(([k, v]) => [k, { min_usd: v.min_usd, tx_per_month: v.tx_per_month, cadence: v.cadence }])),
+  plan_minimums: Object.fromEntries(Object.entries(PLANS).map(([k, v]) => [k, { min_usd: v.min_usd, tx_per_month: v.tx_per_month, cadence: v.cadence, minutes: STEP_MINUTES[k as keyof typeof STEP_MINUTES] }])),
+  verdict_rules: VERDICT,
   rows,
   live,
   // Token recorded but no positive market cap: not calibration data, but the page needs their names to
