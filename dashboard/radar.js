@@ -12,6 +12,8 @@
   ];
   var DEFAULTS = { view: 'board', q: '', cat: '', chain: '', tvl: '0', band: '', win: '', sort: 'rank', dir: 'asc', p: '' };
   var S = {};
+  // The page's own check: model.js recomputes every row from the raw snapshot fields.
+  var V = window.RadarModel.verify(D);
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; });
@@ -83,7 +85,8 @@
     $('sub').textContent = 'Snapshot ' + D.as_of + ' · ' + D.protocols_total + ' protocols · model ' + D.model.version;
     $('stats').innerHTML = [
       [D.rows.length, 'ranked, no token recorded'], [wl + '/' + D.watchlist_size, 'watchlist covered'],
-      [D.calibration.global_n, 'priced protocols calibrate'], [usd(total), 'sum of base values']
+      [D.calibration.global_n, 'priced protocols calibrate'], [usd(total), 'sum of base values'],
+      [V.ok + '/' + V.n + (V.ok === V.n && V.consts ? ' ✓' : ' ✗'), 'recomputed = board.json']
     ].map(function (s) { return '<div class="stat"><b>' + s[0] + '</b><span>' + s[1] + '</span></div>'; }).join('');
     $('src').textContent = 'Source: ' + D.source + '. Gas figures are planning estimates per transaction, not quotes.';
     Array.prototype.forEach.call($('tabs').children, function (b) {
@@ -182,6 +185,9 @@
       ['x breadth', f.breadth.toFixed(3), r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), f.breadth / 1.25],
       ['= base value', usd(r.implied_value_usd), 'rank ' + r.rank + ' of ' + D.rows.length + '; #' + r.peer.rank + ' of ' + r.peer.of + ' ' + (r.category || 'uncategorised') + ' on the board',r.implied_value_usd / D.rows[0].implied_value_usd]
     ];
+    var pv = V.bySlug[r.slug];
+    var same = pv.base === r.implied_value_usd && pv.low === r.implied_low_usd && pv.high === r.implied_high_usd;
+    var check = '<p class="recheck ' + (same ? 'ok' : 'bad') + '">page recompute ' + (same ? '✓' : '✗') + ' model.js impliedOf() from the raw record: $' + pv.base + ' (low $' + pv.low + ', high $' + pv.high + ') ' + (same ? '= board.json' : '≠ board.json $' + r.implied_value_usd) + '</p>';
     var raw = JSON.stringify({ slug: r.slug, name: r.name, category: r.category, chains: r.chains, tvl_usd: r.tvl_usd, change_7d: r.change_7d, listed_at: r.listed_at, token: r.token_status }, null, 1);
     el.innerHTML = '<button class="close" id="d-close" aria-label="Close">Close</button>' +
       '<h2>' + esc(r.name) + (r.watchlist ? '<span class="badge b-wl">watchlist</span>' : '') + '<span class="badge b-' + f.window + '">' + f.window + '</span></h2>' +
@@ -189,7 +195,7 @@
       '<div class="range"><div><span>Low</span><b>' + usd(r.implied_low_usd) + '</b></div><div class="base"><span>Base implied value</span><b>' + usd(r.implied_value_usd) + '</b></div><div><span>High</span><b>' + usd(r.implied_high_usd) + '</b></div></div>' +
       '<h3>Why this value</h3><table class="factors">' + fac.map(function (x) {
         return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td><td><div class="fbar"><i style="width:' + Math.min(100, x[3] * 100) + '%"></i></div></td><td class="note">' + esc(x[2]) + '</td></tr>';
-      }).join('') + '</table>' +
+      }).join('') + '</table>' + check +
       '<h3>Farm plan</h3><div class="chips">' +
       '<span class="chip">chain <b>' + esc(fm.chain) + '</b></span><span class="chip">min capital <b>' + usd(fm.min_capital_usd) + '</b></span>' +
       '<span class="chip">gas <b>' + usd(fm.gas_total_usd) + '</b> / ' + fm.tx_total + ' tx</span><span class="chip">every <b>' + fm.cadence + '</b></span><span class="chip"><b>' + fm.weeks + '</b> weeks</span></div>' +

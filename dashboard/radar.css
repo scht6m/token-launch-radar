@@ -105,5 +105,8 @@ td.vc .note { font-family: var(--mono); font-size: 11px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s4); }
 .formula { font: 13px/1.7 var(--mono); color: var(--cyan); background: var(--bg); border-radius: var(--r); padding: var(--s3); }
 .note { color: var(--muted); font-size: 12px; }
+.recheck { font: 12px var(--mono); margin: var(--s2) 0 0; padding: 4px var(--s2); border-radius: var(--r); border: 1px solid var(--line); }
+.recheck.ok { color: #6fdc8c; border-color: #2c5a3a; }
+.recheck.bad { color: #ff6b6b; border-color: #6a2c2c; }
 .foot { padding: var(--s4) var(--s5) var(--s5); color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
 .foot strong { color: var(--amber); }

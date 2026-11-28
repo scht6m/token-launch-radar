@@ -132,7 +132,7 @@ if (problem !== null) fail(`board refused by own gate check: ${problem}`);
 const live = snap.protocols
   .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0)
   .sort((a, b) => b.mcap_usd! - a.mcap_usd! || (a.slug < b.slug ? -1 : 1))
-  .map((p) => ({ slug: p.slug, name: p.name, category: p.category, family: familyOf(p.category), symbol: p.symbol, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio: Math.round((p.mcap_usd! / p.tvl_usd) * 1000) / 1000 }));
+  .map((p) => ({ slug: p.slug, name: p.name, category: p.category, family: familyOf(p.category), symbol: p.symbol, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio: Math.round((p.mcap_usd! / p.tvl_usd) * 1000) / 1000, chains: p.chains, change_7d: p.change_7d, listed_at: p.listed_at }));
 
 const data = {
   as_of: snap.as_of,
