@@ -33,6 +33,8 @@
     return (x > 0 ? '+' : '') + x.toFixed(1) + '%';
   }
   function age(r) { return r.factors.age_days; }
+  function ageShown(r) { return r.factors.age_days != null ? r.factors.age_days : r.factors.age_filled; }
+  function ageMarker(r) { return r.factors.age_days != null ? '' : '*'; }
   // Signed dollars with cents for the farm verdict (net can be negative).
   function money(x) { return (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2); }
   function verdictBadge(v) { return '<span class="badge v-' + v.label + '">' + v.label + '</span>'; }
@@ -97,15 +99,18 @@
     $('sub').textContent = 'Snapshot ' + D.as_of + ' · ' + D.protocols_total + ' protocols · model ' + D.model.version;
     $('stats').innerHTML = [
       [D.rows.length, 'ranked, no token recorded'], [wl + '/' + D.watchlist_size, 'watchlist covered'],
-      [D.calibration.global_n, 'priced protocols calibrate'], [usd(total), 'sum of base values'],
+      [D.size_curve.n, 'priced protocols calibrate size'], [usd(total), 'sum of base values'],
       [V.ok + '/' + V.n + (V.ok === V.n && V.consts ? ' ✓' : ' ✗'), 'recomputed = board.json']
     ].map(function (s) { return '<div class="stat"><b>' + s[0] + '</b><span>' + s[1] + '</span></div>'; }).join('');
-    var H = D.held_out, ok = function (b) { return b ? '<i class="ok">✓</i>' : '<i class="bad">✗</i>'; };
+    var S = D.validation.size, O = D.validation.odds;
+    var ok = function (b) { return b ? '<i class="ok">✓</i>' : '<i class="bad">✗</i>'; };
     $('integrity').innerHTML =
-      '<b>held-out error</b> model <b>' + H.model_err.toFixed(3) + '</b> vs naive <b>' + H.naive_err.toFixed(3) + '</b> ' + ok(H.model_err < H.naive_err) +
-      ' <span>(median |log10 pred/mcap|, ' + H.n + ' priced, 2 folds; Spearman ' + H.model_rho.toFixed(2) + ' vs ' + H.naive_rho.toFixed(2) + ')</span> · ' +
-      '<b>' + V.ok + '/' + V.n + '</b> recomputed in page ' + ok(V.ok === V.n && V.consts) + ' · held-out recomputed in page ' + ok(V.held_out_same) + ' · ' +
-      '<b>' + wl + '/' + D.watchlist_size + '</b> watchlist ' + ok(wl === D.watchlist_size);
+      '<b>size curve</b> LOO MAE model <b>' + S.loo.mae.toFixed(3) + '</b> vs naive <b>' + S.loo.naive_mae.toFixed(3) + '</b> ' + ok(S.loo.mae < S.loo.naive_mae) +
+      ' · old→new <b>' + S.old_new.mae.toFixed(3) + '</b> vs <b>' + S.old_new.naive_mae.toFixed(3) + '</b> ' + ok(S.old_new.mae < S.old_new.naive_mae) +
+      ' · <b>release odds</b> LOO AUC <b>' + O.loo.auc.toFixed(3) + '</b> Brier <b>' + O.loo.brier.toFixed(4) + '</b> vs naive <b>' + O.loo.naive_brier.toFixed(4) + '</b> ' + ok(O.loo.brier < O.loo.naive_brier) +
+      ' · placebo rejected ' + ok(S.placebo.rejected && O.placebo.rejected) +
+      ' · <b>' + V.ok + '/' + V.n + '</b> page recompute ' + ok(V.ok === V.n && V.consts) +
+      ' · <b>' + wl + '/' + D.watchlist_size + '</b> watchlist ' + ok(wl === D.watchlist_size);
     var A = D.accounting, sum = A.reduce(function (s, g) { return s + g.n; }, 0);
     $('acct').innerHTML = '<div class="abar">' + A.map(function (g) {
       return '<i class="g-' + g.key + '" style="flex:' + g.n + '" title="' + esc(g.label) + '"></i>';
@@ -215,7 +220,7 @@
   // ---- detail ----------------------------------------------------------------------------------
   // Is the plan worth the time: drop minus costs over hands-on hours, with every assumption named.
   function verdictBox(r) {
-    var v = r.verdict, R = D.verdict_rules, pv = V.bySlug[r.slug].verdict, same = JSON.stringify(pv) === JSON.stringify(v);
+    var v = r.verdict, R = D.verdict_rules, pv = V.bySlug[r.slug] && V.bySlug[r.slug].verdict, same = pv && JSON.stringify(pv) === JSON.stringify(v);
     var cell = function (k, x, n) { return '<div><span>' + k + '</span><b>' + x + '</b>' + (n ? '<i>' + n + '</i>' : '') + '</div>'; };
     return '<div class="verdict v-' + v.label + '"><h3>Farm verdict ' + verdictBadge(v) + '</h3><div class="vgrid">' +
       cell('Deposit', usd(v.deposit), 'plan minimum') +
@@ -225,21 +230,26 @@
       cell('Net per hour', money(v.per_hour) + '/h', 'FARM at $' + R.farm_per_hour + '/h') + '</div>' +
       '<p class="note">' + (v.label === 'FARM' ? 'Clears the hourly bar at the minimum deposit.' : v.farm_at_deposit === null ? 'Each extra dollar earns less than T-bills here: no deposit size makes it FARM.' : 'The same plan would clear $' + R.farm_per_hour + '/h from a ~' + usd(v.farm_at_deposit) + ' deposit (drop and T-bill cost scale with the deposit; gas and time do not).') +
       ' Opportunity cost: ' + R.tbill_rate * 100 + '%/yr T-bills over ' + r.farm.weeks + ' weeks. The ' + R.airdrop_share * 100 + '% airdrop share is an assumption, not a promise.</p>' +
-      '<p class="recheck ' + (same ? 'ok' : 'bad') + '">page recompute ' + (same ? '✓' : '✗') + ' model.js farmOf(): ' + pv.label + ' ' + money(pv.per_hour) + '/h ' + (same ? '= board.json' : '≠ board.json') + '</p></div>';
+      (pv ? '<p class="recheck ' + (same ? 'ok' : 'bad') + '">page recompute ' + (same ? '✓' : '✗') + ' model.js farmOf(): ' + pv.label + ' ' + money(pv.per_hour) + '/h ' + (same ? '= board.json' : '≠ board.json') + '</p>' : '') + '</div>';
   }
   // A full-width page of its own (#p=<slug>), so the board is never covered by a drawer.
   function renderDetail(r) {
     var el = $('view');
     var f = r.factors, fm = r.farm;
-    var kept = function (t, why) { return D.ablation.kept.indexOf(t) >= 0 ? why : 'not kept: switched off by the held-out ablation, so 1 (' + why + ')'; };
+    var ageTxt = f.age_days == null ? '~' + Math.round(f.age_filled) + ' days (no listing day: cluster median)' : f.age_days + ' days tracked with no token recorded';
+    var sizeKept = D.size_curve.included;
+    var oddsKept = D.odds_model.included;
+    var kept = function (list, t, why) { return list.indexOf(t) >= 0 ? why : 'not kept: switched off by the leave-one-out ablation (' + why + ')'; };
+    var pctOdds = (f.odds * 100).toFixed(1) + '%';
     var fac = [
       ['TVL', usd(r.tvl_usd), 'DefiLlama record', 1],
-      ['x mcap/TVL ratio', f.ratio.toFixed(3), f.ratio_source, f.ratio / 2],
-      ['x momentum', f.momentum.toFixed(3), kept('momentum', '7d TVL change ' + pct(r.change_7d)), f.momentum / 1.3],
-      ['x runway', f.runway.toFixed(3), kept('runway', (f.age_days == null ? 'no listing day: neutral ' : f.age_days + ' days tracked with no token recorded') + ' (' + f.window + ')'), f.runway / 1.2],
-      ['x breadth', f.breadth.toFixed(3), kept('breadth', r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's')), f.breadth / 1.25],
-      ['x parent', f.discount.toFixed(3), r.parent ? 'name matches ' + r.parent + ', whose token trades: discount ' + D.model.parent_discount : 'no protocol with a traded token shares its first name word', f.discount],
-      ['= base value', usd(r.implied_value_usd), 'rank ' + r.rank + ' of ' + D.rows.length + '; #' + r.peer.rank + ' of ' + r.peer.of + ' ' + (r.category || 'uncategorised') + ' on the board',r.implied_value_usd / D.rows[0].implied_value_usd]
+      ['7d change', pct(r.change_7d), kept(sizeKept, 'change', 'size curve') + '; ' + kept(oddsKept, 'change', 'release odds'), Math.min(1, Math.abs((r.change_7d || 0) / 100))],
+      ['age', ageTxt, kept(sizeKept, 'age', 'size curve') + '; ' + kept(oddsKept, 'age', 'release odds'), Math.min(1, (f.age_filled || 0) / 1500)],
+      ['chains', r.chains.length + ' chain' + (r.chains.length === 1 ? '' : 's'), kept(oddsKept, 'chains', 'release odds'), Math.min(1, r.chains.length / 8)],
+      ['release odds P(token)', pctOdds, 'logistic regression fitted to has-token label of all ' + D.odds_model.n + ' protocols (' + D.odds_model.n_pos + ' with token); features: ' + oddsKept.join(', '), f.odds],
+      ['fitted market cap (med)', usd(r.fitted_mcap_med), 'size curve on ' + D.size_curve.n + ' priced protocols; log10 mcap = ' + f.log_mcap.toFixed(2), r.fitted_mcap_med / D.rows[0].fitted_mcap_med],
+      ['x parent discount', f.discount.toFixed(3), r.parent ? 'name matches ' + r.parent + ', whose token trades: ' + D.model.parent_discount : 'no protocol with a traded token shares its first name word', f.discount],
+      ['= implied value', usd(r.implied_value_usd), 'odds x fitted_mcap x discount; rank ' + r.rank + ' of ' + D.rows.length + ', #' + r.peer.rank + ' of ' + r.peer.of + ' ' + (r.category || 'uncategorised'), r.implied_value_usd / D.rows[0].implied_value_usd]
     ];
     var pv = V.bySlug[r.slug];
     var same = pv.base === r.implied_value_usd && pv.low === r.implied_low_usd && pv.high === r.implied_high_usd;
@@ -265,63 +275,96 @@
   function selected() { return S.p ? D.rows.filter(function (x) { return x.slug === S.p; })[0] : null; }
 
   // ---- model, live, set aside ------------------------------------------------------------------
-  // Per-term ablation: each record term has to lower the held-out error to stay in the model.
-  function ablationTable() {
-    var A = D.ablation, full = A.rows[4].err;
-    var verdict = function (t) { return A.verdict.filter(function (v) { return v.term === t; })[0]; };
-    var rows = A.rows.map(function (x, i) {
-      var t = /^\+ (\w+)$/.exec(x.label) || /minus (\w+)$/.exec(x.label), v = t && verdict(t[1]);
-      var tag = i === A.rows.length - 1 ? '<span class="badge b-prime">used</span>' : v && i > 4 ? (v.kept ? '<span class="badge b-prime">kept</span>' : '<span class="badge b-off">not kept</span>') : '';
-      return '<tr' + (i === 5 || i === A.rows.length - 1 ? ' class="sep"' : '') + '><td>' + esc(x.label) + tag + '</td><td class="num">' + x.err.toFixed(3) + '</td><td class="num">' + x.rho.toFixed(3) + '</td></tr>';
-    }).join('');
-    return '<h3>Ablation: which terms earn their place</h3><table class="abl"><thead><tr><th>Held-out predictor</th><th class="num">Error</th><th class="num">Spearman</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-      '<p class="note">Rule (' + esc(D.model.keep_rule) + '). With all four terms the error is ' + full.toFixed(3) + '; ' + A.verdict.map(function (v) {
-        return 'without ' + v.term + ' ' + v.drop_err.toFixed(3) + ' (' + (v.kept ? 'kept' : 'not kept') + ')';
-      }).join(', ') + '. Kept model ' + A.rows[A.rows.length - 1].err.toFixed(3) + ' vs naive ' + A.rows[0].err.toFixed(3) + '. A term switched off stays in the code with its factor fixed at 1. The terms were chosen on these same folds, so the kept model\'s error is optimistic; the weights were not tuned.</p>' +
-      '<p class="recheck ' + (V.held_out_same ? 'ok' : 'bad') + '">page recompute ' + (V.held_out_same ? '✓' : '✗') + ' model.js ablation(): kept ' + V.ablation.kept.join(' + ') + (V.held_out_same ? ' = program output' : ' ≠ program output') + '</p>';
+  // The size curve and the release-odds model, with their leave-one-out and old→new honesty panels
+  // side by side. Every term kept only if dropping it raises leave-one-out error (ablation).
+  function honestyCard() {
+    var M = D.validation;
+    var sizeRow = function (name, m, baseline) {
+      var cls = m.mae < baseline ? 'ok' : 'bad';
+      return '<tr><td>' + name + '</td><td class="num">' + m.mae.toFixed(3) + '</td><td class="num">' + baseline.toFixed(3) + '</td><td class="num">' + (m.spearman != null ? m.spearman.toFixed(3) : '-') + '</td><td class="' + cls + '">' + (m.mae < baseline ? '✓' : '✗') + '</td></tr>';
+    };
+    var oddsRow = function (name, m, baseline) {
+      var cls = m.brier < baseline ? 'ok' : 'bad';
+      return '<tr><td>' + name + '</td><td class="num">' + m.brier.toFixed(4) + '</td><td class="num">' + baseline.toFixed(4) + '</td><td class="num">' + (m.auc != null ? m.auc.toFixed(3) : '-') + '</td><td class="' + cls + '">' + (m.brier < baseline ? '✓' : '✗') + '</td></tr>';
+    };
+    var S = M.size, O = M.odds;
+    return '<div class="card"><h2>Honesty panel: leave-one-out and old→new</h2><p class="note">The size curve is leave-one-out tested across all ' + D.size_curve.n + ' priced protocols, and separately refit on the oldest 70% by listed_at and scored on the youngest 30% (old→new). The release-odds model is tested the same way across all ' + D.odds_model.n + ' protocols. Both compare to a snapshot-level naive baseline (size: TVL × global median mcap/TVL; odds: the base rate of the training fold).</p>' +
+      '<h3>Size curve · log10(mcap), lower median |log10 err| is better</h3>' +
+      '<table><thead><tr><th>Test</th><th class="num">Model MAE</th><th class="num">Naive MAE</th><th class="num">Spearman</th><th>Beats naive</th></tr></thead><tbody>' +
+      sizeRow('leave-one-out (n=' + S.loo.n + ')', S.loo, S.loo.naive_mae) +
+      sizeRow('old→new (train=' + S.old_new.fold_n[0] + ', test=' + S.old_new.fold_n[1] + ')', S.old_new, S.old_new.naive_mae) +
+      '</tbody></table>' +
+      '<p class="note">MAE ' + S.loo.mae.toFixed(3) + ' means a typical prediction is off by a factor of ~' + Math.pow(10, S.loo.mae).toFixed(1) + 'x; residual quartiles (p25 ' + D.size_curve.residual_q.p25.toFixed(3) + ', p75 ' + D.size_curve.residual_q.p75.toFixed(3) + ') give each row\'s low/high band.</p>' +
+      '<h3>Release odds · Brier (lower is better) and AUC (higher is better)</h3>' +
+      '<table><thead><tr><th>Test</th><th class="num">Model Brier</th><th class="num">Naive Brier</th><th class="num">AUC</th><th>Beats naive</th></tr></thead><tbody>' +
+      oddsRow('leave-one-out (n=' + O.loo.n + ')', O.loo, O.loo.naive_brier) +
+      oddsRow('old→new (train=' + O.old_new.fold_n[0] + ', test=' + O.old_new.fold_n[1] + ')', O.old_new, O.old_new.naive_brier) +
+      '</tbody></table>' +
+      '<p class="note">The old→new split on odds is unflattering by design: it refits only on protocols with a listing date and scores on the youngest 30%, so the training base rate ends up higher than on the test fold, and the naive baseline (base rate 0.5) is strong here. The leave-one-out test still clears it comfortably.</p></div>';
   }
-  function heldOutCard() {
-    var H = D.held_out, P = V.held_out;
-    var row = function (name, e, rho) { return '<tr><td>' + name + '</td><td class="num">' + e.toFixed(3) + '</td><td class="num">' + rho.toFixed(3) + '</td></tr>'; };
-    var ks = D.held_out_k.map(function (x) { return '<span class="chip' + (x.k === D.model.shrink_k ? ' on' : '') + '">k=' + x.k + ' <b>' + x.model_err.toFixed(3) + '</b></span>'; }).join('');
-    return '<div class="card"><h2>Held-out validation (heldOut)</h2><p class="note">The ' + H.n + ' priced protocols, sorted by slug, split even/odd into two folds (' + H.fold_n.join(' + ') + '). Each fold\'s market caps are hidden, the calibration is rebuilt from the other fold, and the hidden ones are predicted with the full model. Naive baseline: TVL x the training fold\'s global median mcap/TVL.</p>' +
-      '<table><thead><tr><th>Predictor</th><th class="num">Error</th><th class="num">Spearman</th></tr></thead><tbody>' +
-      row('Model', H.model_err, H.model_rho) + row('Naive', H.naive_err, H.naive_rho) + '</tbody></table>' +
-      '<p class="note">Error = median |log10(pred / mcap)| over the ' + H.n + ' hidden market caps. Spearman = rank correlation of prediction and market cap.</p>' +
-      '<p class="note">Lower error is better: ' + H.model_err.toFixed(3) + ' means a typical prediction is off by a factor of ' + Math.pow(10, H.model_err).toFixed(1) + ' (naive ' + Math.pow(10, H.naive_err).toFixed(1) + '). ' + (H.model_err < H.naive_err ? 'The model beats the baseline, by a modest margin' : 'The model does NOT beat the baseline on this snapshot') + '; market caps stay noisy at this scale.</p>' +
-      ablationTable() +
-      '<p class="note">Same check at other shrinkage strengths (k=' + D.model.shrink_k + ' was set before this check and is kept):</p><div class="chips">' + ks + '</div>' +
-      '<p class="recheck ' + (V.held_out_same ? 'ok' : 'bad') + '">page recompute ' + (V.held_out_same ? '✓' : '✗') + ' model.js heldOut(): model ' + P.model_err.toFixed(3) + ' vs naive ' + P.naive_err.toFixed(3) + (V.held_out_same ? ' = program output' : ' ≠ program output') + '</p></div>';
+  function ablationCard() {
+    var SA = D.validation.size.ablation, OA = D.validation.odds.ablation;
+    var SK = D.validation.size.kept, OK = D.validation.odds.kept;
+    var sizeTbl = function (a) {
+      var header = '<tr class="sep"><td>full model</td><td class="num">' + a.full_mae.toFixed(3) + '</td><td class="num">-</td></tr>';
+      var rows = a.rows.map(function (x) {
+        var tag = x.kept ? '<span class="badge b-prime">kept</span>' : '<span class="badge b-off">drop</span>';
+        return '<tr><td>without ' + esc(x.feature) + ' ' + tag + '</td><td class="num">' + x.mae.toFixed(3) + '</td><td class="num">' + (x.delta > 0 ? '+' : '') + x.delta.toFixed(3) + '</td></tr>';
+      }).join('');
+      return '<table><thead><tr><th>Setting</th><th class="num">LOO MAE</th><th class="num">delta vs full</th></tr></thead><tbody>' + header + rows + '</tbody></table>';
+    };
+    var oddsTbl = function (a) {
+      var header = '<tr class="sep"><td>full model</td><td class="num">' + a.full_brier.toFixed(4) + '</td><td class="num">-</td></tr>';
+      var rows = a.rows.map(function (x) {
+        var tag = x.kept ? '<span class="badge b-prime">kept</span>' : '<span class="badge b-off">drop</span>';
+        return '<tr><td>without ' + esc(x.feature) + ' ' + tag + '</td><td class="num">' + x.brier.toFixed(4) + '</td><td class="num">' + (x.delta > 0 ? '+' : '') + x.delta.toFixed(4) + '</td></tr>';
+      }).join('');
+      return '<table><thead><tr><th>Setting</th><th class="num">LOO Brier</th><th class="num">delta vs full</th></tr></thead><tbody>' + header + rows + '</tbody></table>';
+    };
+    return '<div class="card"><h2>Ablation: every term fitted and tested held-out</h2>' +
+      '<p class="note">A feature is kept only when dropping it raises the leave-one-out error (positive delta). The score function uses the kept set; dropped features arrive as β=0 so the dot product stays correct.</p>' +
+      '<h3>Size curve · kept: ' + SK.join(' + ') + '</h3>' + sizeTbl(SA) +
+      '<h3>Release odds · kept: ' + OK.join(' + ') + '</h3>' + oddsTbl(OA) + '</div>';
+  }
+  function placeboCard() {
+    var S = D.validation.size.placebo, O = D.validation.odds.placebo;
+    var row = function (name, p) {
+      return '<tr><td>' + name + '</td><td class="num">' + p.full_metric.toFixed(name.indexOf('size') >= 0 ? 3 : 4) + '</td><td class="num">' + p.placebo_metric.toFixed(name.indexOf('size') >= 0 ? 3 : 4) + '</td><td class="num">' + (p.delta > 0 ? '+' : '') + p.delta.toFixed(name.indexOf('size') >= 0 ? 3 : 4) + '</td><td class="' + (p.rejected ? 'ok' : 'bad') + '">' + (p.rejected ? '✓ rejected' : '✗ helped') + '</td></tr>';
+    };
+    return '<div class="card"><h2>Placebo check: a slug-seeded random feature must be rejected</h2>' +
+      '<p class="note">The placebo is a feature whose value is a deterministic hash of each protocol\'s slug, added on top of the production feature set. A sound model should not get better with it.</p>' +
+      '<table><thead><tr><th>Model</th><th class="num">Full metric</th><th class="num">With placebo</th><th class="num">Delta</th><th>Verdict</th></tr></thead><tbody>' +
+      row('size curve (MAE)', S) +
+      row('release odds (Brier)', O) +
+      '</tbody></table></div>';
   }
   function renderModel() {
-    var M = D.model, C = D.calibration;
-    var on = function (t) { return D.ablation.kept.indexOf(t) >= 0; };
-    var TERMS_TXT = [
-      ['momentum', '(1 + ' + M.momentum_weight + ' x clamp(change_7d, ' + M.momentum_floor + ', ' + M.momentum_cap + ')/100)'],
-      ['runway', 'runway(age)'],
-      ['breadth', '(1 + ' + M.breadth_step + ' x min(chains-1, ' + M.breadth_max_extra_chains + '))']
-    ];
-    var fams = Object.keys(C.family).map(function (k) {
-      var x = C.family[k];
-      return '<tr><td>' + k + '</td><td class="num">' + x.n + '</td><td class="num">' + x.ratio.toFixed(3) + '</td><td class="num">x' + x.low_k.toFixed(2) + ' / x' + x.high_k.toFixed(2) + '</td></tr>';
-    }).join('');
-    var cats = Object.keys(C.category).filter(function (k) { return D.rows.some(function (r) { return (r.category || 'Uncategorised') === k; }); }).map(function (k) {
-      var x = C.category[k];
-      return '<tr><td>' + esc(k) + '</td><td class="num">' + x.n + '</td><td class="num">' + (x.raw == null ? '-' : x.raw.toFixed(3)) + '</td><td class="num">' + x.ratio.toFixed(3) + '</td></tr>';
-    }).join('');
-    var gas = Object.keys(D.gas_usd).sort(function (a, b) { return D.gas_usd[a] - D.gas_usd[b]; }).map(function (k) { return '<span class="chip">' + esc(k) + ' <b>' + usd(D.gas_usd[k]) + '</b></span>'; }).join('');
+    var M = D.model, S = D.size_curve, O = D.odds_model;
+    var b = S.beta;
+    var betaLabel = ['β0 intercept', 'β1 log10(TVL)', 'β2 clip(change_7d/100, -0.9, 5)', 'β3 log10(age+30)'];
+    var rowsS = b.map(function (v, i) { return '<tr><td>' + betaLabel[i] + '</td><td class="num">' + v.toFixed(4) + '</td></tr>'; }).join('');
+    var rowsSCat = Object.keys(S.cat_offset).filter(function (k) { return S.cat_n[k] > 0 && Math.abs(S.cat_offset[k]) > 1e-9; }).sort().map(function (k) {
+      return '<tr><td>' + esc(k) + '</td><td class="num">' + S.cat_n[k] + '</td><td class="num">' + S.cat_offset[k].toFixed(3) + '</td></tr>';
+    }).join('') || '<tr><td colspan="3" class="note">All category offsets were shrunk to 0 by the small-sample k=' + M.shrink_k + ' rule.</td></tr>';
+    var oLabel = ['β0 intercept', 'β1 log10(TVL)', 'β2 clip(change_7d/100)', 'β3 log10(age+30)', 'β4 log10(chains+1)'];
+    var rowsO = O.beta.map(function (v, i) { return '<tr><td>' + (oLabel[i] || 'β' + i) + '</td><td class="num">' + v.toFixed(4) + '</td></tr>'; }).join('');
+    var gas = Object.keys(D.gas_usd).sort(function (a, c) { return D.gas_usd[a] - D.gas_usd[c]; }).map(function (k) { return '<span class="chip">' + esc(k) + ' <b>' + usd(D.gas_usd[k]) + '</b></span>'; }).join('');
     $('view').innerHTML = '<div class="cards">' +
-      '<div class="card"><h2>Implied value (scoreProtocol)</h2><div class="formula">base = TVL x ' + (on('category') ? 'ratio[category]' : 'global ratio') + TERMS_TXT.filter(function (t) { return on(t[0]); }).map(function (t) { return '<br>&nbsp; x ' + t[1]; }).join('') + '<br>&nbsp; x ' + M.parent_discount + ' if a parent token trades<br>low/high = base x family quartile spread</div>' +
-      '<p class="note">Kept terms: ' + D.ablation.kept.join(' + ') + '. Tested and switched off by the ablation (factor fixed at 1): ' + (TERMS_TXT.filter(function (t) { return !on(t[0]); }).map(function (t) { return t[0] + ' ' + t[1]; }).join('; ') || 'none') + '.</p>' +
-      '<p class="note">runway: ' + M.runway_start + ' at listing rising to ' + M.runway_peak + ' at ' + M.runway_peak_days + ' days; after ' + M.runway_fade_after_days + ' days it fades ' + M.runway_fade_per_year + ' a year to ' + M.runway_floor + '. No listing day: ' + M.runway_unknown + '. Every row is scored by the same function; no protocol name is special-cased.</p>' +
-      '</div><div class="card"><h2>Farm verdict (farmVerdict)</h2><div class="formula">drop = base x ' + D.verdict_rules.airdrop_share + ' x deposit / TVL<br>cost = gas + deposit x ' + D.verdict_rules.tbill_rate + ' x weeks/52<br>net/h = (drop - cost) / (minutes/60)</div>' +
-      '<p class="note">Deposit = the plan\'s minimum capital. ' + D.verdict_rules.airdrop_share * 100 + '% of the token to depositors pro rata to TVL and a ' + D.verdict_rules.tbill_rate * 100 + '%/yr T-bill alternative are assumptions. Hands-on minutes = the minutes on every plan step, including ' + D.verdict_rules.check_minutes_per_week + ' min a week of checks. FARM: net at or above $' + D.verdict_rules.farm_per_hour + '/h; MARGINAL: net above 0 but below that; SKIP: net 0 or less.</p>' +
+      '<div class="card"><h2>Implied value (scoreProtocol)</h2><div class="formula">implied = release_odds &times; fitted_market_cap &times; parent_discount</div>' +
+      '<p class="note">Rule (' + esc(M.rule) + '). Low/high = release_odds &times; e^(log_mcap &plusmn; residual_q.p25/p75) &times; parent_discount; parent discount = ' + M.parent_discount + '. No protocol name is special-cased; every term is fitted from the snapshot.</p></div>' +
+      '<div class="card"><h2>Size curve (fitSizeCurve): log10(mcap) = Xβ + cat_offset</h2>' +
+      '<table><thead><tr><th>Term</th><th class="num">β</th></tr></thead><tbody>' + rowsS + '</tbody></table>' +
+      '<p class="note">Fitted on the ' + S.n + ' priced protocols with a closed-form OLS (Gauss elimination, tiny ridge 1e-6). Included features: <b>' + S.included.join(', ') + '</b>; dropped features arrive as β=0 so the dot product stays correct. Residual quartiles used for the low/high band: p25 ' + S.residual_q.p25.toFixed(3) + ', p75 ' + S.residual_q.p75.toFixed(3) + '.</p>' +
+      '<h3>Category offsets (shrunk to 0 with n/(n+' + M.shrink_k + '))</h3>' +
+      '<table><thead><tr><th>Category</th><th class="num">n priced</th><th class="num">offset</th></tr></thead><tbody>' + rowsSCat + '</tbody></table></div>' +
+      '<div class="card"><h2>Release odds (fitReleaseOdds): logit P(has_token) = Xβ + cat_offset</h2>' +
+      '<table><thead><tr><th>Term</th><th class="num">β</th></tr></thead><tbody>' + rowsO + '</tbody></table>' +
+      '<p class="note">Fitted on all ' + O.n + ' protocols (' + O.n_pos + ' with a recorded token) via Newton-Raphson IRLS with L2 ridge ' + M.odds_l2 + '; ' + O.iters + ' iterations' + (O.converged ? ' (converged)' : ' (max reached)') + '. Features: <b>' + O.included.join(', ') + '</b>. Ground truth: gecko_id != null OR symbol != null (the watchlist 40 are all false).</p></div>' +
+      honestyCard() + ablationCard() + placeboCard() +
+      '<div class="card"><h2>Farm verdict (farmVerdict)</h2><div class="formula">drop = implied x ' + D.verdict_rules.airdrop_share + ' x deposit / TVL<br>cost = gas + deposit x ' + D.verdict_rules.tbill_rate + ' x weeks/52<br>net/h = (drop - cost) / (minutes/60)</div>' +
+      '<p class="note">Deposit = the plan\'s minimum capital. ' + D.verdict_rules.airdrop_share * 100 + '% airdrop share and a ' + D.verdict_rules.tbill_rate * 100 + '%/yr T-bill alternative are assumptions. FARM: net at or above $' + D.verdict_rules.farm_per_hour + '/h; MARGINAL: net above 0 below that; SKIP: net 0 or less.</p>' +
       '<div class="chips">' + ['FARM', 'MARGINAL', 'SKIP'].map(function (l) { return '<span class="chip">' + l + ' <b>' + D.rows.filter(function (r) { return r.verdict.label === l; }).length + '</b></span>'; }).join('') + '</div></div>' +
-      '<div class="card"><h2>Calibration (calibrateRatios)</h2><p class="note">Median mcap/TVL of the ' + C.global_n + ' protocols in this snapshot that trade a token (global ' + C.global.toFixed(3) + '), pooled in log space: category toward family (k=' + M.shrink_k + '), family toward global, clamped ' + M.ratio_min + ' to ' + M.ratio_max + '.</p>' +
-      '<table><thead><tr><th>Family</th><th class="num">Priced</th><th class="num">Ratio</th><th class="num">Low / high</th></tr></thead><tbody>' + fams + '</tbody></table></div>' +
-      heldOutCard() +
-      '<div class="card"><h2>Category ratios on the board</h2><table><thead><tr><th>Category</th><th class="num">Priced</th><th class="num">Raw median</th><th class="num">Used</th></tr></thead><tbody>' + cats + '</tbody></table></div>' +
-      '<div class="card"><h2>Farm plan costs (farmPlan)</h2><p class="note">Farm chain = cheapest of the first three listed chains. Transactions = 3 setup + monthly cadence x weeks. Min capital keeps gas under 5% of the position. Weeks: early 12, prime 8, long-runway 6.</p><div class="chips">' + gas + '</div></div>' +
+      '<div class="card"><h2>Farm plan costs (farmPlan)</h2><p class="note">Farm chain = cheapest of the first three listed chains. Transactions = 3 setup + monthly cadence x weeks. Min capital keeps gas under 5% of the position.</p><div class="chips">' + gas + '</div></div>' +
       '</div>';
   }
   function renderLive() {

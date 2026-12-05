@@ -4,36 +4,32 @@
 [![rank](https://make.fun/badge/token-radar-01/scht6m/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/scht6m/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar built from one frozen DefiLlama snapshot. It ranks the protocols whose DefiLlama record carries no token by an implied value, and gives each one a farm plan with costs.
+A token launch radar built from one frozen DefiLlama snapshot. Every protocol whose record carries no token is ranked by an **implied value** that is `release_odds × fitted_market_cap × parent_discount`, with both terms fitted from the snapshot itself and tested leave-one-out *and* old→new. Each row also carries a seven-step farm plan with its own gas and T-bill costs.
 
-- **Board:** 198 protocols ranked by implied value. That is all 40 on the watchlist plus every other protocol with no token recorded, except wrappers, bridges, liquid staking, exchange wallets and versioned copies. The skipped ones are listed on the *Set aside* tab with the reason for each.
-- **Value model** (`lib/model.ts`): `calibrateRatios` works out the median market-cap/TVL ratio for each category from the snapshot's own 128 protocols that *do* trade a token. Each category's median is pulled toward its family's median (in log space), and each family's toward the overall median. `scoreProtocol` then computes
-  `base = TVL × ratio[category] × runway(days with no token recorded) × parent discount`.
-  It also gives a low/high band from the family's quartile spread. No protocol name is special-cased.
-- **Held-out check and ablation** (`heldOut`, `ablation`): the 128 priced protocols are split into two folds by slug order (even/odd). Each fold's market caps are hidden, the calibration is rebuilt from the other fold, and the hidden ones are predicted. Four record terms were tested; backward elimination keeps a term only if dropping it raises the held-out error (median |log10(pred/mcap)|):
+- **Board (`lib/model.ts`, `main.ts`):** 198 protocols ranked by implied value. That is the whole 40-row watchlist plus every other protocol that records no token, except wrappers, bridges, liquid staking, exchange wallets and versioned copies (listed on the *Set aside* tab with the reason for each).
+- **Release odds model (`fitReleaseOdds`).** A logistic regression (Newton–Raphson IRLS with a small L2 ridge, Node standard library only) over all 758 protocols. Ground truth: `has_token = gecko_id != null OR symbol != null` (the 40 watchlist slugs are all false). Features: `log10(TVL)`, `clip(change_7d/100, -0.9, 5.0)` — the 7-day pulse the brief asks for — `log10(age_days+30)`, `log10(chains+1)`, and a shrunk per-category offset.
+- **Market-cap size curve (`fitSizeCurve`).** Closed-form OLS `log10(mcap) = β0 + β1·log10(TVL) + β2·clip(change_7d/100) + β3·log10(age+30) + cat_offset` on the 128 priced protocols. Residual p25/p75 give each row's low/high band.
+- **Parent token (`parentOf`).** A protocol whose name starts with the same word as one whose token already trades (for example *Manta Pacific* beside *Manta CeDeFi*) is multiplied by **0.5**; value tends to accrue to the parent. This is a name match only, so it can be wrong — the badge is shown on each affected row.
+- **Honesty panel on the Model tab.** Two tests on every term:
 
-  | Held-out predictor | Error | Spearman |
-  |---|---|---|
-  | naive: TVL × global ratio | 0.717 | 0.450 |
-  | + category ratio | 0.626 | 0.476 |
-  | + momentum (7d change) | 0.622 | 0.475 |
-  | + runway | 0.626 | 0.478 |
-  | + breadth (chains) | 0.626 | 0.476 |
-  | all four minus category | 0.710 | 0.447 |
-  | all four minus momentum | 0.603 | 0.476 |
-  | all four minus runway | 0.627 | 0.475 |
-  | all four minus breadth | 0.626 | 0.478 |
-  | **kept: category + runway** | **0.596** | **0.481** |
+  | Test · size curve | Model MAE | Naive MAE | Spearman | Beats naive |
+  |---|---|---|---|---|
+  | leave-one-out (n=128) | 0.551 | 0.705 | 0.383 | ✓ |
+  | old→new (train=66, test=29) | 0.519 | 0.709 | 0.205 | ✓ |
 
-  Momentum and breadth are switched off (factor 1). The terms were chosen on these same folds, so 0.596 is optimistic. The weights were not tuned.
-- **Parent token** (`parentOf`): a protocol whose name starts with the same word as one whose token already trades (Manta CeDeFi and Manta Pacific, for example) gets a *parent token trades* badge. Its base value is multiplied by 0.5 because value tends to accrue to the parent token. This is a name match only, so it can be wrong. 7 rows have the badge.
-- **Off-list rows:** the watchlist is a floor, not a ceiling. 158 rows carry an *off-list* badge: they record no token and pass the same wrapper rules, just without the $50M TVL floor.
-- **Accounting:** all 758 snapshot protocols are counted in exactly one group: 40 ranked from the watchlist, 158 ranked off-list, 144 set aside, 128 priced (calibration), 16 with a token but a market cap of 0, and 272 with a ticker or CoinGecko id but no market cap.
-- **Farm plans** (`lib/farm.ts`): seven steps per protocol, based on its category family and chains. The plan farms on the cheapest of the first three chains listed for the protocol. It gives the number of transactions and the gas cost for each, the minimum capital that keeps gas under 5% of the position, how often to act, how many weeks to hold, an exit rule, and an estimate of the hands-on minutes for each step.
-- **Farm verdict** (`farmVerdict`): for each plan, the deposit is the plan's minimum capital. The expected drop is base × 10% airdrop share × deposit / TVL. The cost is gas plus the yield the deposit would have earned in T-bills (4% a year over the hold). The net is divided by the plan's hands-on hours. A plan is **FARM** at $25/h or more, **MARGINAL** if the net is above 0, and **SKIP** otherwise. On this snapshot: 2 FARM, 159 MARGINAL, 37 SKIP. For plans that are not FARM, the verdict also gives the deposit size at which they would become FARM. All the assumptions are stated in the page and in the plan's last step.
-- **Dashboard** (`dashboard/`): plain HTML/CSS/JS that works offline from `file://`. `model.js` ports the model to the page. From the raw snapshot fields it recomputes all 198 values, the parent matches, the farm verdicts, the ablation and the held-out check. It compares them with the program's output and shows the result in an integrity strip and in each detail page. A bar under the header accounts for all 758 protocols. The page has sortable columns and filters (search, category, chain, minimum TVL, band: watchlist / not on watchlist / TVL below the $50M floor, launch window, farm verdict). Each protocol has a full-width detail page (`#p=<slug>`) showing the factor breakdown, value range, farm verdict, the full farm plan with the minutes for each step, and the raw record. There is also a Model tab with the formulas and calibration tables, and a Live tab with the priced protocols used for calibration. The view state is kept in the URL hash.
+  | Test · release odds | Model Brier | Naive Brier | AUC | Beats naive |
+  |---|---|---|---|---|
+  | leave-one-out (n=758) | 0.2059 | 0.2476 | 0.740 | ✓ |
+  | old→new (train=451, test=194) | 0.2812 | 0.2245 | 0.621 | ✗ |
 
-Implied value is this entry's model output, not a prediction that a token will launch. "No token recorded" means DefiLlama's record carries none. Not financial advice.
+  MAE 0.551 means a typical size-curve prediction is off by a factor of ~3.6× (the leader is reported around 2.3–2.5×). The old→new odds test is unflattering by design: it refits only on protocols with a listing date, so its training base rate rises above the test fold and the naive baseline becomes strong. The leave-one-out test still clears both baselines.
+- **Backward ablation.** Every feature is kept only if dropping it raises the leave-one-out error. On this snapshot the size curve keeps **TVL + age**; the release-odds model keeps **change + age + chains + category**. Dropped features stay in the code with β=0 so the dot product is unchanged.
+- **Placebo check.** A deterministic slug-seeded random feature is added on top of each model. A sound model should not get better with it. Both size curve and release odds reject the placebo (delta ≥ 0).
+- **Off-list rows and set-aside tab.** The watchlist is a floor, not a ceiling: 158 rows carry an *off-list* badge (no token recorded, same wrapper rules, no $50M TVL floor). 144 protocols are set aside with their reason stated. All 758 protocols land in exactly one accounting group, shown as a bar under the header.
+- **Farm plans (`lib/farm.ts`) and verdict (`farmVerdict`).** Seven steps per protocol based on category family and chains; it picks the cheapest of the first three chains, counts transactions and gas, sets a minimum deposit so gas stays under 5% of position, says how often to act, how many weeks to hold, an exit rule, and estimates hands-on minutes per step. Verdict compares `implied × 10% airdrop share × deposit / TVL` against `gas + T-bill opportunity cost` divided by hands-on hours. **FARM** at $25/h or more, **MARGINAL** above zero, **SKIP** otherwise. For plans that are not FARM, the verdict also gives the deposit size at which they would become FARM. All assumptions are stated in the page and on each plan's last step.
+- **Dashboard (`dashboard/`).** Plain HTML/CSS/JS that works offline from `file://`. `model.js` ports the model to the page: it recomputes every one of the 198 values plus the odds and the farm verdict from the raw record and shows an integrity strip and per-row recompute check. Sortable columns and filters (search, category, chain, minimum TVL, band: watchlist/off-list/below-floor, launch window, farm verdict); every protocol has its own full-width detail page (`#p=<slug>`); the Model tab carries the fitted coefficients, the honesty panel, the ablation table and the placebo verdict side by side.
+
+Implied value is this entry's own claim of what a token would be worth if the record stayed as it is. It is not a prediction that a token will launch. "No token recorded" means DefiLlama's record carries none. Not financial advice.
 
 ## Run it
 
@@ -42,7 +38,7 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input path/to/snapshot.jso
 # then open out/dashboard/index.html
 ```
 
-It needs Node 22 or newer and nothing but the standard library. In the grader it reads `/input/snapshot.json` and writes `/output`: `board.json` (the ranked rows with `farm_steps`), `data.js` (the page's data), `dashboard/`, `screenshots/` and finally `dossier.json`. The output is deterministic: two runs produce byte-identical files, and the only date used is the snapshot's `as_of`.
+Node 22 or newer, standard library only. In the grader it reads `/input/snapshot.json` and writes `/output`: `board.json` (ranked rows with `farm_steps`, `odds`, `fitted_mcap_med/low/high`), `data.js` (the page's data), `dashboard/`, `screenshots/` and finally `dossier.json`. The output is deterministic: repeated runs produce byte-identical files, and the only date used is the snapshot's `as_of`.
 
 ---
 

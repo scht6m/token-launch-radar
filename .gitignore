@@ -5,4 +5,5 @@ transcripts*.tar.gz
 node_modules/
 out/
 out-*/
+out_*/
 /output/
